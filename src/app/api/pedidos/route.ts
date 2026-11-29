@@ -1173,17 +1173,12 @@ export async function POST(req: NextRequest) {
         // No se confía en skip_stock_deduction ni en autenticación de personal para saltar el consumo de líneas reales nuevas.
         // Exige un débito persistido confiable o valida y descuenta exactamente una vez bajo bloqueo.
 
-        // Bloqueo pesimista canónico en orden lexicográfico de IDs para prevenir deadlocks
+        // Bloqueo pesimista canónico de IDs de Dish se difiere hasta después de bloquear pedidos / "Order"
+        // para respetar el orden global canónico: pedidos -> "Order" -> "Dish" (orden lexicográfico).
         const candidateDishIds = (items || [])
           .map((it: any) => it.dishId || it.productId || (it.id && typeof it.id === "string" && !it.id.startsWith("cart-") && it.id.length > 5 ? it.id : null))
           .filter(Boolean) as string[];
         const sortedDishIds = Array.from(new Set(candidateDishIds)).sort();
-        if (sortedDishIds.length > 0) {
-          await client.query(
-            `SELECT id FROM "Dish" WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE`,
-            [sortedDishIds]
-          );
-        }
 
         // Consultar configuración fiscal, de servicio y modo de pruebas del restaurante
         let restaurantTestMode = false;
@@ -1673,32 +1668,135 @@ export async function POST(req: NextRequest) {
             if (insertRes.rows.length === 0) {
               const { rows: existingRows } = await client.query(
                 `SELECT id, negocio_id, mesa, estado, camarero_id, total::float, created_at, cliente_nombre, cliente_telefono, solicita_mesero, vertical, metadata, es_prueba
-                 FROM pedidos WHERE id = $1::uuid`,
+                 FROM pedidos WHERE id = $1::uuid FOR UPDATE`,
                 [explicitOrderId]
               );
               createdOrderId = explicitOrderId;
 
               if (isRoundReq) {
                 // --- RONDA EXTRA / AÑADIDO A COMANDA EXISTENTE ---
+                // Orden global canónico de bloqueos: pedidos FOR UPDATE -> "Order" FOR UPDATE -> "Dish" FOR UPDATE (si aplica)
+                const { rows: lockedOrderRows } = await client.query(
+                  `SELECT id, "restaurantId", status, "isTest", "paymentDetails", subtotal::float AS subtotal, iva::float AS iva, "serviceCharge"::float AS "serviceCharge", "deliveryCost"::float AS "deliveryCost", "discountAmount"::float AS "discountAmount", "seasonRateAmount"::float AS "seasonRateAmount", tip::float AS tip, total::float AS total
+                   FROM "Order" WHERE id = $1 FOR UPDATE`,
+                  [explicitOrderId]
+                );
+                const freshOrder = lockedOrderRows[0];
+                if (!freshOrder) {
+                  await client.query("ROLLBACK");
+                  return NextResponse.json(
+                    { ok: false, error: "Comanda no encontrada bajo bloqueo." },
+                    { status: 404 }
+                  );
+                }
+                if (freshOrder.restaurantId !== restaurantPrismaId) {
+                  await client.query("ROLLBACK");
+                  return NextResponse.json(
+                    { ok: false, error: "La comanda no pertenece a este restaurante." },
+                    { status: 403 }
+                  );
+                }
                 const existingRow = existingRows[0];
+                const isOrderClosedOrCancelled =
+                  freshOrder.status === "CANCELLED" ||
+                  freshOrder.status === "COMPLETED" ||
+                  existingRow?.estado === "cancelado" ||
+                  existingRow?.estado === "pagado";
+
+                if (isOrderClosedOrCancelled) {
+                  await client.query("ROLLBACK");
+                  return NextResponse.json(
+                    { ok: false, error: "La comanda ya fue cerrada o cancelada." },
+                    { status: 409 }
+                  );
+                }
+
+                const { rows: freshOrderItems } = await client.query(
+                  `SELECT id, "dishId", "dishName", price::float AS price, quantity, notes, "sourcePedidoItemId", "lineStatus", "unitsDeducted"
+                   FROM "OrderItem"
+                   WHERE "orderId" = $1
+                   ORDER BY id ASC`,
+                  [explicitOrderId]
+                );
+
                 let currentMeta: any = {};
                 try {
                   currentMeta = typeof existingRow.metadata === "string" ? JSON.parse(existingRow.metadata) : (existingRow.metadata || {});
                 } catch {}
-                const processedRounds = Array.isArray(currentMeta.processed_round_ids) ? currentMeta.processed_round_ids : [];
+                const processedRounds: string[] = Array.isArray(currentMeta.processed_round_ids) ? currentMeta.processed_round_ids : [];
 
-                if (roundAttemptId && processedRounds.includes(roundAttemptId)) {
-                  // Idempotencia: esta ronda ya fue despachada e insertada previamente
+                let orderPaymentMeta: any = {};
+                try {
+                  const rawPd = freshOrder.paymentDetails;
+                  if (rawPd && String(rawPd).startsWith("{")) {
+                    orderPaymentMeta = JSON.parse(rawPd);
+                  }
+                } catch {}
+                const knownRoundAttempts: string[] = Array.isArray(orderPaymentMeta.roundAttempts) ? orderPaymentMeta.roundAttempts : [];
+                const pendingRoundMap: Record<string, string[]> =
+                  orderPaymentMeta && typeof orderPaymentMeta.pendingRoundAttempts === "object" && orderPaymentMeta.pendingRoundAttempts !== null
+                    ? orderPaymentMeta.pendingRoundAttempts
+                    : {};
+
+                const attemptItemIds = roundAttemptId && Array.isArray(pendingRoundMap[roundAttemptId]) ? pendingRoundMap[roundAttemptId] : null;
+                const claimedByOtherAttempts = new Set<string>();
+                for (const [attKey, attIds] of Object.entries(pendingRoundMap)) {
+                  if (attKey !== roundAttemptId && Array.isArray(attIds)) {
+                    for (const oid of attIds) claimedByOtherAttempts.add(String(oid));
+                  }
+                }
+                const isKnownAttemptFromAction = Boolean(roundAttemptId && (attemptItemIds !== null || knownRoundAttempts.includes(roundAttemptId)));
+                const undispatchedRoundItems = attemptItemIds
+                  ? freshOrderItems.filter(
+                      (i: any) => attemptItemIds.includes(i.id) && !i.sourcePedidoItemId && i.lineStatus === "ACTIVE"
+                    )
+                  : isKnownAttemptFromAction
+                  ? []
+                  : roundAttemptId
+                  ? []
+                  : freshOrderItems.filter(
+                      (i: any) => !i.sourcePedidoItemId && i.lineStatus === "ACTIVE" && !claimedByOtherAttempts.has(i.id)
+                    );
+                const attemptAlreadyMaterializedByOrderItems = Boolean(
+                  attemptItemIds &&
+                  attemptItemIds.length > 0 &&
+                  attemptItemIds.every((itemId) => {
+                    const found = freshOrderItems.find((fi: any) => fi.id === itemId);
+                    return Boolean(found && found.sourcePedidoItemId);
+                  })
+                );
+                const attemptRegisteredInOrderAndMaterialized = Boolean(
+                  roundAttemptId &&
+                  knownRoundAttempts.includes(roundAttemptId) &&
+                  undispatchedRoundItems.length === 0
+                );
+
+                if (
+                  (roundAttemptId && processedRounds.includes(roundAttemptId)) ||
+                  attemptAlreadyMaterializedByOrderItems ||
+                  attemptRegisteredInOrderAndMaterialized
+                ) {
+                  // Idempotencia: esta ronda ya fue despachada o recuperada previamente
                   isConflictRetry = true;
                   newOrderRows = existingRows;
-                  orderTotal = existingRow.total;
-                  metaObj.subtotal = currentMeta.subtotal ?? metaObj.subtotal;
-                  metaObj.iva = currentMeta.iva ?? metaObj.iva;
-                  metaObj.service_charge = currentMeta.service_charge ?? metaObj.service_charge;
+                  orderTotal = typeof freshOrder.total === "number" ? freshOrder.total : existingRow.total;
+                  metaObj.subtotal = typeof freshOrder.subtotal === "number" ? freshOrder.subtotal : (currentMeta.subtotal ?? metaObj.subtotal);
+                  metaObj.iva = typeof freshOrder.iva === "number" ? freshOrder.iva : (currentMeta.iva ?? metaObj.iva);
+                  metaObj.service_charge = typeof freshOrder.serviceCharge === "number" ? freshOrder.serviceCharge : (currentMeta.service_charge ?? metaObj.service_charge);
                   metaObj.costo_envio = currentMeta.costo_envio ?? metaObj.costo_envio;
                   metaObj.discount_amount = currentMeta.discount_amount ?? metaObj.discount_amount;
                   metaObj.season_rate_amount = currentMeta.season_rate_amount ?? metaObj.season_rate_amount;
                   metaObj.tip = currentMeta.tip ?? metaObj.tip;
+
+                  if (roundAttemptId && !processedRounds.includes(roundAttemptId)) {
+                    const updatedProcessed = [...processedRounds, roundAttemptId];
+                    const patchedMeta = { ...currentMeta, processed_round_ids: updatedProcessed };
+                    await client.query(
+                      `UPDATE pedidos SET metadata = $1 WHERE id = $2::uuid`,
+                      [JSON.stringify(patchedMeta), explicitOrderId]
+                    );
+                  }
+
                   const { rows: existingItems } = await client.query(
                     `SELECT id, pedido_id, nombre, cantidad, precio::float, notas, es_añadido, estado_item
                      FROM pedido_items WHERE pedido_id = $1::uuid`,
@@ -1706,11 +1804,25 @@ export async function POST(req: NextRequest) {
                   );
                   insertedItems = existingItems;
 
-                  // Conciliación estricta de identidad en reintento de ronda ya procesada
+                  // Aislar la conciliación estricta al subconjunto de OrderItems perteneciente a ESTE intento
+                  // (sin tocar líneas pendientes ACTIVE de otros intentos en pendingRoundAttempts)
+                  const explicitRetryOids = new Set(
+                    (Array.isArray(items) ? items : [])
+                      .map((it: any) => String(it?.orderItemId || it?.id || ""))
+                      .filter((id: string) => Boolean(id) && !claimedByOtherAttempts.has(id))
+                  );
+                  const attemptOrderItems = attemptItemIds !== null
+                    ? freshOrderItems.filter((i: any) => attemptItemIds.includes(i.id))
+                    : freshOrderItems.filter(
+                        (i: any) =>
+                          !claimedByOtherAttempts.has(i.id) &&
+                          (explicitRetryOids.has(String(i.id)) || i.lineStatus === "UNRESOLVED")
+                      );
+
                   const reconcileRes = await reconcileRetryLinks(
                     client,
                     explicitOrderId,
-                    authoritativeOrder.items || [],
+                    attemptOrderItems,
                     existingItems,
                     items
                   );
@@ -1737,15 +1849,20 @@ export async function POST(req: NextRequest) {
                     );
                   }
 
-                  await client.query(
-                    `UPDATE "Order"
-                     SET "kdsDispatched" = true, "updatedAt" = NOW()
-                     WHERE id = $1`,
+                  // Solo marcar kdsDispatched = true si no quedan OrderItems ACTIVE o UNRESOLVED pendientes de otros intentos
+                  const { rows: remainingRetryUnlinkedOi } = await client.query(
+                    `SELECT id FROM "OrderItem"
+                     WHERE "orderId" = $1 AND "sourcePedidoItemId" IS NULL AND ("lineStatus" = 'ACTIVE' OR "lineStatus" = 'UNRESOLVED')
+                     LIMIT 1`,
                     [createdOrderId]
                   );
+                  await client.query(
+                    `UPDATE "Order"
+                     SET "kdsDispatched" = $1, "updatedAt" = NOW()
+                     WHERE id = $2`,
+                    [remainingRetryUnlinkedOi.length === 0, createdOrderId]
+                  );
                 } else {
-                  // Identificar ítems de la ronda autoritativa que aún no tienen sourcePedidoItemId
-                  const undispatchedRoundItems = (authoritativeOrder.items || []).filter((i: any) => !i.sourcePedidoItemId);
                   const isDirectRound = undispatchedRoundItems.length === 0;
 
                   // Separar débitos confiables leídos de OrderItem de los datos de líneas nuevas enviados por el navegador
@@ -1773,6 +1890,16 @@ export async function POST(req: NextRequest) {
                         confirmedUnitsDeducted: null,
                         isFromOrderItem: false,
                       }));
+
+                  const needsDishLocks = itemsToInsert.some(
+                    (it: any) => !it.isFromOrderItem || typeof it.confirmedUnitsDeducted !== "number"
+                  );
+                  if (needsDishLocks && sortedDishIds.length > 0) {
+                    await client.query(
+                      `SELECT id FROM "Dish" WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE`,
+                      [sortedDishIds]
+                    );
+                  }
 
                   for (const it of itemsToInsert) {
                     roundItemIndex++;
@@ -1867,29 +1994,29 @@ export async function POST(req: NextRequest) {
                     }
                   }
 
-                  let roundFinalTotal = authoritativeOrder.total;
-                  let roundFinalSubtotal = authoritativeOrder.subtotal;
-                  let roundFinalIva = authoritativeOrder.iva;
-                  let roundFinalService = authoritativeOrder.serviceCharge;
+                  let roundFinalTotal = freshOrder.total;
+                  let roundFinalSubtotal = freshOrder.subtotal;
+                  let roundFinalIva = freshOrder.iva;
+                  let roundFinalService = freshOrder.serviceCharge;
 
-                  const existingDiscount = typeof authoritativeOrder.discountAmount === "number"
-                    ? authoritativeOrder.discountAmount
+                  const existingDiscount = typeof freshOrder.discountAmount === "number"
+                    ? freshOrder.discountAmount
                     : (Number(currentMeta.discount_amount ?? currentMeta.descuento) || 0);
 
-                  const existingSeason = typeof authoritativeOrder.seasonRateAmount === "number"
-                    ? authoritativeOrder.seasonRateAmount
+                  const existingSeason = typeof freshOrder.seasonRateAmount === "number"
+                    ? freshOrder.seasonRateAmount
                     : (Number(currentMeta.season_rate_amount ?? currentMeta.temporada) || 0);
 
-                  const existingDelivery = typeof authoritativeOrder.deliveryCost === "number"
-                    ? authoritativeOrder.deliveryCost
+                  const existingDelivery = typeof freshOrder.deliveryCost === "number"
+                    ? freshOrder.deliveryCost
                     : (Number(currentMeta.costo_envio) || 0);
 
-                  const existingTip = typeof authoritativeOrder.tip === "number"
-                    ? authoritativeOrder.tip
+                  const existingTip = typeof freshOrder.tip === "number"
+                    ? freshOrder.tip
                     : (Number(currentMeta.tip ?? currentMeta.propina) || 0);
 
-                  const existingSnapshot = extractPricingSnapshot(currentMeta) ?? extractPricingSnapshot(authoritativeOrder.paymentDetails);
-                  if (isDirectRound) {
+                  const existingSnapshot = extractPricingSnapshot(currentMeta) ?? extractPricingSnapshot(freshOrder.paymentDetails);
+                  {
                     const { rows: allActivePi } = await client.query(
                       `SELECT precio::float, cantidad FROM pedido_items
                        WHERE pedido_id = $1 AND (estado_item IS NULL OR estado_item != 'cancelado')`,
@@ -1932,13 +2059,13 @@ export async function POST(req: NextRequest) {
                     ...(existingSnapshot
                       ? { pricing_version: existingSnapshot.pricingVersion, pricing_snapshot: existingSnapshot }
                       : {}),
-                    subtotal: isDirectRound ? roundFinalSubtotal : (typeof authoritativeOrder.subtotal === "number" ? authoritativeOrder.subtotal : currentMeta.subtotal),
-                    iva: isDirectRound ? roundFinalIva : (typeof authoritativeOrder.iva === "number" ? authoritativeOrder.iva : currentMeta.iva),
-                    service_charge: isDirectRound ? roundFinalService : (typeof authoritativeOrder.serviceCharge === "number" ? authoritativeOrder.serviceCharge : currentMeta.service_charge),
-                    costo_envio: isDirectRound ? existingDelivery : (typeof authoritativeOrder.deliveryCost === "number" ? authoritativeOrder.deliveryCost : (currentMeta.costo_envio ?? 0)),
-                    discount_amount: isDirectRound ? existingDiscount : (typeof authoritativeOrder.discountAmount === "number" ? authoritativeOrder.discountAmount : (currentMeta.discount_amount ?? 0)),
-                    season_rate_amount: isDirectRound ? existingSeason : (typeof authoritativeOrder.seasonRateAmount === "number" ? authoritativeOrder.seasonRateAmount : (currentMeta.season_rate_amount ?? 0)),
-                    tip: isDirectRound ? existingTip : (typeof authoritativeOrder.tip === "number" ? authoritativeOrder.tip : (currentMeta.tip ?? 0)),
+                    subtotal: roundFinalSubtotal,
+                    iva: roundFinalIva,
+                    service_charge: roundFinalService,
+                    costo_envio: existingDelivery,
+                    discount_amount: existingDiscount,
+                    season_rate_amount: existingSeason,
+                    tip: existingTip,
                     processed_round_ids: roundAttemptId ? [...processedRounds, roundAttemptId] : processedRounds,
                   };
 
@@ -1951,18 +2078,58 @@ export async function POST(req: NextRequest) {
                   );
                   newOrderRows = updatedRows;
 
-                  // Actualizar kdsDispatched y desglose completo en "Order" en la MISMA transacción
+                  // Actualizar kdsDispatched solo si no quedan OrderItems activos o sin conciliar de otros intentos
+                  const { rows: remainingUnlinkedOi } = await client.query(
+                    `SELECT id FROM "OrderItem"
+                     WHERE "orderId" = $1 AND "sourcePedidoItemId" IS NULL AND ("lineStatus" = 'ACTIVE' OR "lineStatus" = 'UNRESOLVED')
+                     LIMIT 1`,
+                    [createdOrderId]
+                  );
+                  const allOrderItemsDispatched = remainingUnlinkedOi.length === 0;
+
+                  // Total autoritativo de "Order" incluye TODAS las líneas ACTIVE (materializadas + pendientes de otros intentos)
+                  const { rows: allActiveOi } = await client.query(
+                    `SELECT price::float, quantity FROM "OrderItem"
+                     WHERE "orderId" = $1 AND "lineStatus" = 'ACTIVE'`,
+                    [createdOrderId]
+                  );
+                  const authItemsSubtotal = allActiveOi.reduce(
+                    (acc: number, oi: any) => acc + (Number(oi.price) || 0) * (parseInt(String(oi.quantity)) || 1),
+                    0
+                  );
+                  const authCharges = existingSnapshot
+                    ? calculateV4OrderTotals({
+                        itemsSubtotal: authItemsSubtotal,
+                        isTable,
+                        snapshot: existingSnapshot,
+                        hasActiveItems: allActiveOi.length > 0,
+                        discountAmount: existingDiscount,
+                        seasonRateAmount: existingSeason,
+                        deliveryCost: existingDelivery,
+                        tip: existingTip,
+                      })
+                    : calculatePostOrderTotals({
+                        itemsSubtotal: authItemsSubtotal,
+                        isTable,
+                        config: restConfig,
+                        hasActiveItems: allActiveOi.length > 0,
+                        discountAmount: existingDiscount,
+                        seasonRateAmount: existingSeason,
+                        deliveryCost: existingDelivery,
+                        tip: existingTip,
+                      });
+
                   await client.query(
                     `UPDATE "Order"
-                     SET total = $1, subtotal = $2, iva = $3, "serviceCharge" = $4, "kdsDispatched" = true, "updatedAt" = NOW()
-                     WHERE id = $5`,
-                    [roundFinalTotal, roundFinalSubtotal, roundFinalIva, roundFinalService, createdOrderId]
+                     SET total = $1, subtotal = $2, iva = $3, "serviceCharge" = $4, "kdsDispatched" = $5, "updatedAt" = NOW()
+                     WHERE id = $6`,
+                    [authCharges.total, authCharges.subtotal, authCharges.iva, authCharges.serviceCharge, allOrderItemsDispatched, createdOrderId]
                   );
 
-                  orderTotal = roundFinalTotal;
-                  metaObj.subtotal = roundFinalSubtotal;
-                  metaObj.iva = roundFinalIva;
-                  metaObj.service_charge = roundFinalService;
+                  orderTotal = authCharges.total;
+                  metaObj.subtotal = authCharges.subtotal;
+                  metaObj.iva = authCharges.iva;
+                  metaObj.service_charge = authCharges.serviceCharge;
                   metaObj.costo_envio = isDirectRound ? existingDelivery : (metaObj.costo_envio ?? existingDelivery);
                   metaObj.discount_amount = isDirectRound ? existingDiscount : (metaObj.discount_amount ?? existingDiscount);
                   metaObj.season_rate_amount = isDirectRound ? existingSeason : (metaObj.season_rate_amount ?? existingSeason);
@@ -2146,6 +2313,28 @@ export async function POST(req: NextRequest) {
             }
           }
 
+          let pendingItemsForResponse: any[] = [];
+          if (isRoundReq && createdOrderId) {
+            const { rows: pendingOiRows } = await client.query(
+              `SELECT id, "dishId", "dishName", price::float AS price, quantity, notes
+               FROM "OrderItem"
+               WHERE "orderId" = $1 AND "sourcePedidoItemId" IS NULL AND "lineStatus" = 'ACTIVE'
+               ORDER BY id ASC`,
+              [createdOrderId]
+            );
+            pendingItemsForResponse = pendingOiRows.map((oi: any) => ({
+              id: oi.id,
+              dishId: oi.dishId || null,
+              nombre: oi.dishName,
+              cantidad: oi.quantity,
+              precio: oi.price,
+              notas: oi.notes || null,
+              es_añadido: true,
+              estado_item: "pendiente_despacho",
+              pendiente_despacho: true,
+            }));
+          }
+
           await client.query("COMMIT");
 
           let camareroNombre = "Sin camarero";
@@ -2157,6 +2346,13 @@ export async function POST(req: NextRequest) {
             if (camRows[0]) camareroNombre = camRows[0].nombre;
           }
 
+          let materializedTotal = Number(newOrderRows[0]?.total ?? orderTotal ?? 0);
+          let materializedMeta: any = {};
+          try {
+            const rawPedMeta = newOrderRows[0]?.metadata;
+            materializedMeta = typeof rawPedMeta === "string" ? JSON.parse(rawPedMeta) : (rawPedMeta || {});
+          } catch {}
+
           // Si es una ronda, cargar todos los platos activos acumulados de la comanda
           if (isRoundReq) {
             const { rows: allOrderItems } = await pool.query(
@@ -2165,16 +2361,38 @@ export async function POST(req: NextRequest) {
               [createdOrderId]
             );
 
+            const responseMetadata = {
+              ...materializedMeta,
+              subtotal: metaObj.subtotal,
+              iva: metaObj.iva,
+              service_charge: metaObj.service_charge,
+              costo_envio: metaObj.costo_envio,
+              discount_amount: metaObj.discount_amount,
+              season_rate_amount: metaObj.season_rate_amount,
+              tip: metaObj.tip,
+              total: orderTotal,
+              materialized_subtotal: materializedMeta.subtotal ?? metaObj.subtotal,
+              materialized_iva: materializedMeta.iva ?? metaObj.iva,
+              materialized_service_charge: materializedMeta.service_charge ?? metaObj.service_charge,
+              materialized_total: materializedTotal,
+            };
+
             responseOrder = {
               ...newOrderRows[0],
+              total: orderTotal,
+              materialized_total: materializedTotal,
+              metadata: responseMetadata,
               camarero_nombre: camareroNombre,
               items: allOrderItems,
+              pending_items: pendingItemsForResponse,
             };
           } else {
             responseOrder = {
               ...newOrderRows[0],
+              materialized_total: materializedTotal,
               camarero_nombre: camareroNombre,
               items: insertedItems,
+              pending_items: [],
             };
           }
 
@@ -2186,7 +2404,7 @@ export async function POST(req: NextRequest) {
                 mesaStr,
                 insertedItems,
                 createdOrderId,
-                Number(responseOrder?.total ?? orderTotal ?? 0),
+                Number(orderTotal ?? responseOrder?.total ?? 0),
                 (responseOrder as any)?.order_number
               );
               emitPedidoActualizado(resolvedNegocioId, responseOrder);
@@ -2206,13 +2424,13 @@ export async function POST(req: NextRequest) {
 
             if (isRoundReq) {
               void sendTelegramAlert({
-                mensaje: `🍽️ Platos adicionales en ${channelLabel} (${businessName}): ${insertedItems.map((it) => `${it.cantidad}x ${it.nombre}`).join(", ")} | Total acumulado comanda: $${Number(responseOrder?.total ?? orderTotal ?? 0).toFixed(2)}`,
+                mensaje: `🍽️ Platos adicionales en ${channelLabel} (${businessName}): ${insertedItems.map((it) => `${it.cantidad}x ${it.nombre}`).join(", ")} | Total acumulado comanda: $${Number(orderTotal ?? responseOrder?.total ?? 0).toFixed(2)}`,
                 cliente: cliente_nombre ? String(cliente_nombre).trim() : "Comensal",
                 negocio: businessName,
               });
             } else {
               void sendTelegramAlert({
-                mensaje: `🍽️ Nuevo pedido [${channelLabel}] (${businessName}) por $${Number(responseOrder?.total ?? orderTotal ?? 0).toFixed(2)} (${insertedItems.length} platos): ${insertedItems.map((it) => `${it.cantidad}x ${it.nombre}`).join(", ")}`,
+                mensaje: `🍽️ Nuevo pedido [${channelLabel}] (${businessName}) por $${Number(orderTotal ?? responseOrder?.total ?? 0).toFixed(2)} (${insertedItems.length} platos): ${insertedItems.map((it) => `${it.cantidad}x ${it.nombre}`).join(", ")}`,
                 cliente: cliente_nombre ? String(cliente_nombre).trim() : "Cliente",
                 negocio: businessName,
               });
@@ -2225,7 +2443,7 @@ export async function POST(req: NextRequest) {
               `*Comensal:* ${cliente_nombre || "Cliente"}\n\n` +
               `*Platos añadidos:*\n` +
               insertedItems.map((it) => `• ${it.cantidad}x ${it.nombre} ($${(Number(it.precio || 0) * Number(it.cantidad || 1)).toFixed(2)})`).join("\n") +
-              `\n\n*Total acumulado de la comanda:* $${Number(responseOrder?.total ?? orderTotal ?? 0).toFixed(2)}`;
+              `\n\n*Total acumulado de la comanda:* $${Number(orderTotal ?? responseOrder?.total ?? 0).toFixed(2)}`;
           } else {
             whatsappMessageText = `*Nuevo Pedido - MenuQR Pro*\n` +
               `*Restaurante:* ${businessName}\n` +
@@ -2236,7 +2454,7 @@ export async function POST(req: NextRequest) {
               `\n*Detalle del pedido:*\n` +
               insertedItems.map((it) => `• ${it.cantidad}x ${it.nombre} ($${(Number(it.precio || 0) * Number(it.cantidad || 1)).toFixed(2)})`).join("\n") +
               (parsedDeliveryCost > 0 ? `\n*Costo de Envío:* $${parsedDeliveryCost.toFixed(2)}` : "") +
-              `\n\n*Total a pagar:* $${Number(responseOrder?.total ?? orderTotal ?? 0).toFixed(2)}`;
+              `\n\n*Total a pagar:* $${Number(orderTotal ?? responseOrder?.total ?? 0).toFixed(2)}`;
           }
 
           const targetPhone = formatWhatsAppNumber(businessPhone || cliente_telefono || "");
@@ -2260,6 +2478,7 @@ export async function POST(req: NextRequest) {
             tipo: "nuevo_pedido",
             pedido: responseOrder,
             items: insertedItems,
+            pending_items: pendingItemsForResponse,
             whatsapp_url: waUrl,
             vertical: "menuqr",
             table_session_token: tableSessionToken,
@@ -2272,6 +2491,10 @@ export async function POST(req: NextRequest) {
             season_rate_amount: metaObj.season_rate_amount,
             tip: metaObj.tip,
             total: orderTotal,
+            materialized_subtotal: isRoundReq ? (materializedMeta.subtotal ?? metaObj.subtotal) : metaObj.subtotal,
+            materialized_iva: isRoundReq ? (materializedMeta.iva ?? metaObj.iva) : metaObj.iva,
+            materialized_service_charge: isRoundReq ? (materializedMeta.service_charge ?? metaObj.service_charge) : metaObj.service_charge,
+            materialized_total: isRoundReq ? materializedTotal : orderTotal,
           });
 
           if (tableSessionToken) {

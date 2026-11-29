@@ -4,6 +4,8 @@ import {
   computeSyncCreateTotals,
   computeSyncUpdateTotals,
   extractPricingSnapshot,
+  calculateV4OrderTotals,
+  calculatePostOrderTotals,
   buildMirrorPaymentDetails,
   buildReconciledPedidoMetadata,
 } from "./order-pricing";
@@ -1060,46 +1062,70 @@ export async function reconcileUndispatchedOrders(restaurantId: string): Promise
 
     let reconciledCount = 0;
     for (const ord of pendingOrders) {
-      // 1. REGLA ESTRICTA DE RECUPERACIÓN AUTOMÁTICA:
-      // Si la comanda tiene conciliación pendiente (alguna línea UNRESOLVED),
-      // se mantiene pendiente hasta una resolución explícita válida.
-      // reconcileUndispatchedOrders NO debe crear orígenes en pedido_items,
-      // NO debe asignar vínculos, NO debe volver ACTIVE ninguna línea UNRESOLVED,
-      // y NO debe marcar su despacho como completado (kdsDispatched = false).
-      const hasPendingReconciliation = ord.items.some((it: any) => it.lineStatus === "UNRESOLVED");
-      if (hasPendingReconciliation) {
-        continue;
-      }
-
-      // 2. Despachar únicamente ítems legítimos ACTIVE que aún no tienen sourcePedidoItemId vinculado en PostgreSQL
-      const undispatchedItems = ord.items.filter((it: any) => !it.sourcePedidoItemId && it.lineStatus === "ACTIVE");
-      if (undispatchedItems.length === 0) {
-        // Si no quedan ítems activos por despachar y no hay líneas UNRESOLVED, asegurar kdsDispatched = true
-        await prisma.order.update({
-          where: { id: ord.id },
-          data: { kdsDispatched: true },
-        });
-        continue;
-      }
-
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
 
-        // Verificar si la comanda ya existe en pedidos de PostgreSQL (conservando metadata existente)
+        // Bloqueo pesimista coordinado: 1) pedidos FOR UPDATE, 2) "Order" FOR UPDATE, 3) relectura fresca de "OrderItem"
         const { rows: existingPedRows } = await client.query(
-          `SELECT id, es_prueba, metadata FROM pedidos WHERE id = $1::uuid LIMIT 1`,
+          `SELECT id, es_prueba, metadata FROM pedidos WHERE id = $1::uuid FOR UPDATE`,
           [ord.id]
         );
 
+        const { rows: lockedOrderRows } = await client.query(
+          `SELECT id, "restaurantId", "tableName", "customerName", "customerPhone", "paymentMethod", "paymentDetails",
+                  subtotal::float AS subtotal, iva::float AS iva, "serviceCharge"::float AS "serviceCharge",
+                  "deliveryCost"::float AS "deliveryCost", "discountAmount"::float AS "discountAmount",
+                  "seasonRateAmount"::float AS "seasonRateAmount", tip::float AS tip, total::float AS total,
+                  "isTest", "kdsDispatched", status
+           FROM "Order" WHERE id = $1 FOR UPDATE`,
+          [ord.id]
+        );
+        const lockedOrder = lockedOrderRows[0];
+        if (!lockedOrder || lockedOrder.status === "CANCELLED") {
+          await client.query("ROLLBACK");
+          continue;
+        }
+
+        const { rows: freshOrderItems } = await client.query(
+          `SELECT id, "dishId", "dishName", price::float AS price, quantity, notes, "sourcePedidoItemId", "lineStatus", "unitsDeducted"
+           FROM "OrderItem"
+           WHERE "orderId" = $1
+           ORDER BY id ASC`,
+          [ord.id]
+        );
+
+        if (freshOrderItems.some((it: any) => it.lineStatus === "UNRESOLVED")) {
+          await client.query("ROLLBACK");
+          continue;
+        }
+
+        const freshUndispatched = freshOrderItems.filter(
+          (it: any) => !it.sourcePedidoItemId && it.lineStatus === "ACTIVE"
+        );
+        if (freshUndispatched.length === 0) {
+          if (!lockedOrder.kdsDispatched) {
+            await client.query(
+              `UPDATE "Order" SET "kdsDispatched" = true, "updatedAt" = NOW() WHERE id = $1`,
+              [ord.id]
+            );
+          }
+          await client.query("COMMIT");
+          continue;
+        }
+
         const metaObj = buildReconciledPedidoMetadata(
-          ord,
+          lockedOrder,
           existingPedRows.length > 0 ? existingPedRows[0].metadata : undefined
+        );
+
+        const linkedIdsAfter = new Set<string>(
+          freshOrderItems.filter((it: any) => Boolean(it.sourcePedidoItemId)).map((it: any) => String(it.id))
         );
 
         if (existingPedRows.length > 0) {
           const currentEsPrueba = existingPedRows[0].es_prueba;
-          const orderIsTest = ord.isTest;
+          const orderIsTest = lockedOrder.isTest;
 
           if (currentEsPrueba === null || typeof currentEsPrueba === "undefined" || typeof orderIsTest !== "boolean" || currentEsPrueba !== orderIsTest) {
             if (currentEsPrueba === null || typeof currentEsPrueba === "undefined" || typeof orderIsTest !== "boolean") {
@@ -1114,14 +1140,9 @@ export async function reconcileUndispatchedOrders(restaurantId: string): Promise
             await client.query("ROLLBACK");
             continue;
           }
-
-          await client.query(
-            `UPDATE pedidos SET total = $1, metadata = $2 WHERE id = $3::uuid`,
-            [ord.total, JSON.stringify(metaObj), ord.id]
-          );
         } else {
           // Inserción de orden nueva que no existía en pedidos
-          if (typeof ord.isTest !== "boolean") {
+          if (typeof lockedOrder.isTest !== "boolean") {
             console.warn(
               `[reconcileUndispatchedOrders] Deteniendo recuperación de orden ${ord.id}: marcado desconocido en Order (isTest no booleano). No se modifican datos ni se marca despacho.`
             );
@@ -1134,22 +1155,22 @@ export async function reconcileUndispatchedOrders(restaurantId: string): Promise
              VALUES ($1::uuid, $2, $3, NULL, 'nuevo', $4, $5, $6, 'menuqr', $7, $8)
              RETURNING id`,
             [
-              ord.id,
-              ord.restaurantId,
-              ord.tableName,
-              ord.total,
-              ord.customerName,
-              ord.customerPhone,
+              lockedOrder.id,
+              lockedOrder.restaurantId,
+              lockedOrder.tableName,
+              lockedOrder.total,
+              lockedOrder.customerName,
+              lockedOrder.customerPhone,
               JSON.stringify(metaObj),
-              ord.isTest,
+              lockedOrder.isTest,
             ]
           );
         }
 
         // Despachar únicamente ítems ACTIVE que aún no tienen sourcePedidoItemId vinculado en PostgreSQL
-        const hasExistingDispatched = ord.items.some((it: any) => Boolean(it.sourcePedidoItemId));
+        const hasExistingDispatched = freshOrderItems.some((it: any) => Boolean(it.sourcePedidoItemId));
 
-        for (const it of undispatchedItems) {
+        for (const it of freshUndispatched) {
           const isAddedRound = hasExistingDispatched;
           const piRes = await client.query(
             `INSERT INTO pedido_items (pedido_id, producto_id, nombre, cantidad, precio, notas, es_añadido, estado_item, unidades_descontadas)
@@ -1175,14 +1196,120 @@ export async function reconcileUndispatchedOrders(restaurantId: string): Promise
                WHERE id = $2 AND "lineStatus" = 'ACTIVE'`,
               [piId, it.id]
             );
+            linkedIdsAfter.add(String(it.id));
           }
         }
 
+        // Registrar en processed_round_ids cualquier intento pendiente cuyas líneas ya quedaron materializadas
+        let orderPaymentMeta: any = {};
+        try {
+          if (lockedOrder.paymentDetails && String(lockedOrder.paymentDetails).startsWith("{")) {
+            orderPaymentMeta = JSON.parse(lockedOrder.paymentDetails);
+          }
+        } catch {}
+        const pendingMap =
+          orderPaymentMeta && typeof orderPaymentMeta.pendingRoundAttempts === "object" && orderPaymentMeta.pendingRoundAttempts !== null
+            ? orderPaymentMeta.pendingRoundAttempts
+            : {};
+        const existingProcessed = Array.isArray((metaObj as any).processed_round_ids)
+          ? ([...(metaObj as any).processed_round_ids] as string[])
+          : [];
+        for (const [attemptId, itemIds] of Object.entries(pendingMap)) {
+          if (
+            Array.isArray(itemIds) &&
+            itemIds.length > 0 &&
+            itemIds.every((itemId) => linkedIdsAfter.has(String(itemId))) &&
+            !existingProcessed.includes(attemptId)
+          ) {
+            existingProcessed.push(attemptId);
+          }
+        }
+        (metaObj as any).processed_round_ids = existingProcessed;
+
+        // Recalcular totales coherentes desde todas las líneas activas de pedido_items bajo bloqueo
+        const { rows: allActivePi } = await client.query(
+          `SELECT precio::float, cantidad FROM pedido_items
+           WHERE pedido_id = $1::uuid AND (estado_item IS NULL OR estado_item != 'cancelado')`,
+          [lockedOrder.id]
+        );
+        const accumulatedSubtotal = allActivePi.reduce(
+          (acc: number, pi: any) => acc + (Number(pi.precio) || 0) * (parseInt(String(pi.cantidad)) || 1),
+          0
+        );
+        const recSnapshot = extractPricingSnapshot(lockedOrder.paymentDetails);
+        const isTableOrder =
+          Boolean(lockedOrder.tableName) &&
+          String(lockedOrder.tableName).toLowerCase() !== "domicilio" &&
+          String(lockedOrder.tableName).toUpperCase() !== "PARA_LLEVAR";
+
+        let finalSubtotal = lockedOrder.subtotal;
+        let finalIva = lockedOrder.iva;
+        let finalService = lockedOrder.serviceCharge;
+        let finalTotal = lockedOrder.total;
+
+        if (allActivePi.length > 0) {
+          if (recSnapshot) {
+            const v4Charges = calculateV4OrderTotals({
+              itemsSubtotal: accumulatedSubtotal,
+              isTable: isTableOrder,
+              snapshot: recSnapshot,
+              hasActiveItems: true,
+              discountAmount: lockedOrder.discountAmount || 0,
+              seasonRateAmount: lockedOrder.seasonRateAmount || 0,
+              deliveryCost: lockedOrder.deliveryCost || 0,
+              tip: lockedOrder.tip || 0,
+            });
+            finalSubtotal = v4Charges.subtotal;
+            finalIva = v4Charges.iva;
+            finalService = v4Charges.serviceCharge;
+            finalTotal = v4Charges.total;
+          } else {
+            const { rows: restCfgRows } = await client.query(
+              `SELECT "ivaPercent", "servicePercent", "ivaOnTable", "serviceOnTable", "ivaOnTakeout", "serviceOnTakeout"
+               FROM "Restaurant" WHERE id = $1 LIMIT 1`,
+              [lockedOrder.restaurantId]
+            );
+            if (restCfgRows[0]) {
+              const cfg = restCfgRows[0];
+              const charges = calculatePostOrderTotals({
+                itemsSubtotal: accumulatedSubtotal,
+                isTable: isTableOrder,
+                config: {
+                  ivaPercent: Number(cfg.ivaPercent) || 0,
+                  servicePercent: Number(cfg.servicePercent) || 0,
+                  ivaOnTable: Boolean(cfg.ivaOnTable),
+                  serviceOnTable: Boolean(cfg.serviceOnTable),
+                  ivaOnTakeout: Boolean(cfg.ivaOnTakeout),
+                  serviceOnTakeout: Boolean(cfg.serviceOnTakeout),
+                },
+                hasActiveItems: true,
+                discountAmount: lockedOrder.discountAmount || 0,
+                seasonRateAmount: lockedOrder.seasonRateAmount || 0,
+                deliveryCost: lockedOrder.deliveryCost || 0,
+                tip: lockedOrder.tip || 0,
+              });
+              finalSubtotal = charges.subtotal;
+              finalIva = charges.iva;
+              finalService = charges.serviceCharge;
+              finalTotal = charges.total;
+            }
+          }
+        }
+
+        (metaObj as any).subtotal = finalSubtotal;
+        (metaObj as any).iva = finalIva;
+        (metaObj as any).service_charge = finalService;
+
+        await client.query(
+          `UPDATE pedidos SET total = $1, metadata = $2 WHERE id = $3::uuid`,
+          [finalTotal, JSON.stringify(metaObj), lockedOrder.id]
+        );
+
         await client.query(
           `UPDATE "Order"
-           SET "kdsDispatched" = true, "updatedAt" = NOW()
-           WHERE id = $1`,
-          [ord.id]
+           SET subtotal = $1, iva = $2, "serviceCharge" = $3, total = $4, "kdsDispatched" = true, "updatedAt" = NOW()
+           WHERE id = $5`,
+          [finalSubtotal, finalIva, finalService, finalTotal, lockedOrder.id]
         );
 
         await client.query("COMMIT");

@@ -5718,6 +5718,38 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
                   <p className="text-xs">Aún no hay comandas registradas en esta mesa.</p>
                 </div>
               )}
+
+              {liveTableOrder?.pending_items && liveTableOrder.pending_items.length > 0 && (
+                <div className="pt-2 space-y-2 border-t border-dashed border-slate-800">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-amber-400/90">
+                    Pendiente de confirmación en cocina
+                  </p>
+                  {liveTableOrder.pending_items.map((it: any) => (
+                    <div
+                      key={it.id || `${it.nombre}-pending`}
+                      className="p-3 rounded-2xl border border-dashed border-amber-500/40 bg-slate-900/60 flex items-center justify-between text-xs text-slate-300"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">
+                            {it.cantidad}x
+                          </span>
+                          <span className="font-bold text-slate-100">{it.nombre}</span>
+                          <span className="bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold text-[9px] px-1.5 py-0.5 rounded uppercase">
+                            PENDIENTE COCINA
+                          </span>
+                        </div>
+                        {it.notas && (
+                          <p className="text-[10px] text-amber-300 italic">💬 {it.notas}</p>
+                        )}
+                      </div>
+                      <span className="font-mono font-black text-sm text-slate-200">
+                        ${(it.cantidad * it.precio).toFixed(2)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="p-5 border-t border-slate-800 bg-slate-950 space-y-3">

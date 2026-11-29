@@ -958,12 +958,19 @@ export function CocinaClient({
       );
     }
 
+    const realWaiterName =
+      pedido.camarero_nombre &&
+      pedido.camarero_nombre.trim() !== "" &&
+      pedido.camarero_nombre !== "Sin camarero"
+        ? pedido.camarero_nombre
+        : null;
+
     return (
       <div>
         <span className="text-xl font-black text-white tracking-tight">Mesa {pedido.mesa}</span>
         <div className="flex items-center space-x-1.5 text-xs text-slate-400 mt-0.5">
           <User className="w-3 h-3 text-slate-500" />
-          <span>{pedido.camarero_nombre || pedido.cliente_nombre || "Camarero"}</span>
+          <span>{realWaiterName || pedido.cliente_nombre || "Camarero"}</span>
         </div>
       </div>
     );
@@ -1461,36 +1468,36 @@ export function CocinaClient({
                           item.es_añadido ? "bg-amber-950/30 border border-amber-600/40" : "bg-slate-900 border border-slate-800/80"
                         }`}
                       >
-                        <div className="flex items-start justify-between gap-1">
-                          <div className="flex items-center space-x-2 font-bold text-slate-100 flex-1 min-w-0">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2 font-bold text-slate-100 flex-1 min-w-0">
                             <span className="w-5 h-5 rounded bg-slate-800 text-amber-400 flex items-center justify-center text-xs font-mono shrink-0">
                               {item.cantidad}x
                             </span>
-                            <span className="text-sm truncate">{item.nombre}</span>
+                            <span className="text-sm break-words leading-snug">{item.nombre}</span>
                           </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <span className="bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold text-[10px] px-1.5 py-0.5 rounded uppercase flex items-center gap-1">
-                              <Clock className="w-2.5 h-2.5 text-amber-400" />
-                              <span>PENDIENTE</span>
+                          <button
+                            onClick={() => {
+                              setItemToCancel({ pedidoId: pedido.id, mesa: pedido.mesa, item });
+                              setCancelItemReason("Sin ingredientes / Stock agotado");
+                              setCancelItemCustomReason("");
+                              setCancelMarcarAgotado(false);
+                            }}
+                            title="Cancelar plato (Falta de ingredientes)"
+                            className="p-1 rounded bg-slate-900 border border-slate-800 text-slate-400 hover:text-rose-400 hover:border-rose-700/60 hover:bg-rose-950/40 transition shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <span className="bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold text-[10px] px-1.5 py-0.5 rounded uppercase flex items-center gap-1">
+                            <Clock className="w-2.5 h-2.5 text-amber-400" />
+                            <span>PENDIENTE</span>
+                          </span>
+                          {item.es_añadido && (
+                            <span className="bg-amber-500 text-slate-950 font-black text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wider animate-pulse">
+                              AÑADIDO
                             </span>
-                            {item.es_añadido && (
-                              <span className="bg-amber-500 text-slate-950 font-black text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wider animate-pulse">
-                                AÑADIDO
-                              </span>
-                            )}
-                            <button
-                              onClick={() => {
-                                setItemToCancel({ pedidoId: pedido.id, mesa: pedido.mesa, item });
-                                setCancelItemReason("Sin ingredientes / Stock agotado");
-                                setCancelItemCustomReason("");
-                                setCancelMarcarAgotado(false);
-                              }}
-                              title="Cancelar plato (Falta de ingredientes)"
-                              className="p-1 rounded bg-slate-900 border border-slate-800 text-slate-400 hover:text-rose-400 hover:border-rose-700/60 hover:bg-rose-950/40 transition"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                          )}
                         </div>
                         {item.notas && (
                           <p className="mt-1 text-[11px] text-amber-300/90 italic bg-amber-950/20 px-1.5 py-0.5 rounded">

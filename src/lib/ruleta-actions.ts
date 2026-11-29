@@ -70,7 +70,7 @@ export async function getOrCreateRuletaConfig(restaurantId: string) {
       const newConfig = await configDelegate.create({
         data: {
           restaurantId,
-          activa: true,
+          activa: false,
           titulo: "¡Gira la Ruleta y Gana!",
           descripcion: "Prueba tu suerte y obtén un beneficio exclusivo para tu consumo hoy.",
           colorPrimario: "#111827",
@@ -125,7 +125,7 @@ export async function getOrCreateRuletaConfig(restaurantId: string) {
         `INSERT INTO "RuletaConfig" ("id", "restaurantId", "activa", "titulo", "descripcion", "colorPrimario", "colorSecundario", "colorFondo", "premios", "limiteDiasReGiro", "maxGirosIpDia", "expiracionHoras", "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(), NOW())`,
         newId,
         restaurantId,
-        true,
+        false,
         "¡Gira la Ruleta y Gana!",
         "Prueba tu suerte y obtén un beneficio exclusivo para tu consumo hoy.",
         "#111827",
@@ -140,7 +140,7 @@ export async function getOrCreateRuletaConfig(restaurantId: string) {
       return {
         id: newId,
         restaurantId,
-        activa: true,
+        activa: false,
         titulo: "¡Gira la Ruleta y Gana!",
         descripcion: "Prueba tu suerte y obtén un beneficio exclusivo para tu consumo hoy.",
         colorPrimario: "#111827",
@@ -160,7 +160,7 @@ export async function getOrCreateRuletaConfig(restaurantId: string) {
   return {
     id: `fallback-${restaurantId}`,
     restaurantId,
-    activa: true,
+    activa: false,
     titulo: "¡Gira la Ruleta y Gana!",
     descripcion: "Prueba tu suerte y obtén un beneficio exclusivo para tu consumo hoy.",
     colorPrimario: "#111827",

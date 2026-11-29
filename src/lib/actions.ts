@@ -3314,58 +3314,71 @@ export async function createOrderAction(data: {
 
       const roundNum = (val: number) => Math.round((val + Number.EPSILON) * 100) / 100;
       const addedSubtotal = roundNum(roundSubtotal);
-      const newSubtotal = roundNum(existingComanda.subtotal + addedSubtotal);
 
-      const existingSnapshot = extractPricingSnapshot(roundMeta);
-      let newIva: number;
-      let newService: number;
-      let newTotal: number;
+      const txOutcome = await prisma.$transaction(async (tx) => {
+        // 1. Orden global canónico de bloqueos: pedidos FOR UPDATE (si existe) -> "Order" FOR UPDATE -> "Dish" FOR UPDATE.
+        // Previene ciclos/deadlocks con POST /api/pedidos, cancelar-item y reconcileUndispatchedOrders.
+        await tx.$queryRaw`
+          SELECT id FROM pedidos WHERE id = ${existingComanda.id}::uuid FOR UPDATE
+        `;
+        const lockedOrders: any[] = await tx.$queryRaw`
+          SELECT id, "restaurantId", status, "isTest", "orderNumber",
+                 subtotal::float AS subtotal, iva::float AS iva, "serviceCharge"::float AS "serviceCharge",
+                 "deliveryCost"::float AS "deliveryCost", "discountAmount"::float AS "discountAmount",
+                 "seasonRateAmount"::float AS "seasonRateAmount", tip::float AS tip, total::float AS total,
+                 "paymentDetails"
+          FROM "Order"
+          WHERE id = ${existingComanda.id}
+          FOR UPDATE
+        `;
+        const lockedOrder = lockedOrders[0];
+        if (!lockedOrder || lockedOrder.restaurantId !== data.restaurantId) {
+          return {
+            aborted: { error: "Comanda no encontrada o no pertenece a este restaurante.", errorCode: "UNAUTHORIZED_ROUND" },
+          };
+        }
+        if (lockedOrder.status === "COMPLETED" || lockedOrder.status === "CANCELLED") {
+          return {
+            aborted: { error: "La comanda de esta mesa ya ha sido cerrada o pagada.", errorCode: "ORDER_CLOSED" },
+          };
+        }
 
-      if (existingSnapshot) {
-        const v4Round = calculateV4OrderTotals({
-          itemsSubtotal: newSubtotal,
-          isTable: isTableOrder,
-          snapshot: existingSnapshot,
-          hasActiveItems: true,
-          discountAmount: existingComanda.discountAmount || 0,
-          seasonRateAmount: existingComanda.seasonRateAmount || 0,
-          deliveryCost: existingComanda.deliveryCost || 0,
-          tip: existingComanda.tip || 0,
-        });
-        newIva = v4Round.iva;
-        newService = v4Round.serviceCharge;
-        newTotal = v4Round.total;
-      } else {
-        const ivaPercent = restaurant.ivaPercent || 0;
-        const servicePercent = restaurant.servicePercent || 0;
-        const ivaIncluded = restaurant.ivaOnTable ?? false;
-        const serviceIncluded = restaurant.serviceOnTable ?? false;
+        let freshRoundMeta: { details?: string; roundAttempts?: string[]; pendingRoundAttempts?: Record<string, string[]> } = {};
+        try {
+          if (lockedOrder.paymentDetails && String(lockedOrder.paymentDetails).startsWith("{")) {
+            freshRoundMeta = JSON.parse(lockedOrder.paymentDetails);
+          }
+        } catch {}
 
-        const baseForTax = newSubtotal;
-        newIva = (ivaPercent > 0 && !ivaIncluded)
-          ? roundNum(baseForTax * (ivaPercent / 100))
-          : 0;
+        const freshAttempts = Array.isArray(freshRoundMeta.roundAttempts) ? freshRoundMeta.roundAttempts : [];
+        if (roundKey && freshAttempts.includes(roundKey)) {
+          const dispatchToken = signKdsDispatchToken({
+            orderId: lockedOrder.id,
+            restaurantId: lockedOrder.restaurantId,
+            total: lockedOrder.total,
+            orderNumber: lockedOrder.orderNumber || 1,
+            purpose: "kds_dispatch",
+          });
+          return {
+            retryResult: {
+              success: true as const,
+              orderId: String(lockedOrder.id),
+              orderNumber: Number(lockedOrder.orderNumber) || 1,
+              dispatchToken,
+              isRetry: true,
+              isRound: true,
+              tableSessionToken: tokenCandidate,
+              subtotal: Number(lockedOrder.subtotal) || 0,
+              iva: Number(lockedOrder.iva) || 0,
+              serviceCharge: Number(lockedOrder.serviceCharge) || 0,
+              deliveryCost: Number(lockedOrder.deliveryCost) || 0,
+              tip: Number(lockedOrder.tip) || 0,
+              total: Number(lockedOrder.total) || 0,
+            },
+          };
+        }
 
-        newService = (isTableOrder && servicePercent > 0 && !serviceIncluded)
-          ? roundNum(baseForTax * (servicePercent / 100))
-          : 0;
-
-        newTotal = roundNum(
-          newSubtotal - (existingComanda.discountAmount || 0) + (existingComanda.seasonRateAmount || 0) + newIva + newService + (existingComanda.deliveryCost || 0) + (existingComanda.tip || 0)
-        );
-      }
-
-      const updatedAttempts = roundKey ? [...existingAttempts, roundKey] : existingAttempts;
-      const updatedPaymentDetails = JSON.stringify({
-        ...stripClientPricingFields(roundMeta),
-        ...(existingSnapshot ? { pricing_version: existingSnapshot.pricingVersion, pricing_snapshot: existingSnapshot } : {}),
-        details: data.paymentDetails || roundMeta.details || null,
-        roundAttempts: updatedAttempts,
-      });
-
-      const createdRoundItems: Array<{ id: string; dishId: string | null; unitsDeducted: number | null; dishName: string; price: number; quantity: number; notes: string | null }> = [];
-      await prisma.$transaction(async (tx) => {
-        // 1. Bloqueo pesimista canónico y verificación de inventario bajo bloqueo ANTES de insertar ítems
+        // 2. Bloqueo pesimista canónico de "Dish" (orden "Order" -> "Dish") y verificación de inventario
         const roundQtyByDish = new Map<string, number>();
         for (const item of data.items) {
           roundQtyByDish.set(item.dishId, (roundQtyByDish.get(item.dishId) || 0) + item.quantity);
@@ -3405,7 +3418,7 @@ export async function createOrderAction(data: {
               );
             }
 
-            const isTestRound = Boolean(existingComanda.isTest);
+            const isTestRound = Boolean(lockedOrder.isTest);
             if (!isTestRound) {
               const updatedStock = freshDish.stock - requiredQty;
               await tx.dish.update({
@@ -3417,22 +3430,54 @@ export async function createOrderAction(data: {
               });
               actualDeductedByDish.set(dishId, requiredQty);
             } else {
-              // Modo DEMO heredado de la comanda padre: no altera existencias ni disponibilidad
               actualDeductedByDish.set(dishId, 0);
             }
           } else {
-            // trackStock === false: producto sin control de inventario (incluso si tiene stock numérico)
             actualDeductedByDish.set(dishId, 0);
           }
         }
 
-        // 2. Insertar OrderItem registrando el descuento REALMENTE ejecutado bajo bloqueo
+        // 3. Recalcular totales y metadatos de ronda sobre el estado fresco bloqueado
+        const newSubtotal = roundNum((Number(lockedOrder.subtotal) || 0) + addedSubtotal);
+        const existingSnapshot = extractPricingSnapshot(freshRoundMeta);
+        let newIva: number;
+        let newService: number;
+        let newTotal: number;
+
+        if (existingSnapshot) {
+          const v4Round = calculateV4OrderTotals({
+            itemsSubtotal: newSubtotal,
+            isTable: isTableOrder,
+            snapshot: existingSnapshot,
+            hasActiveItems: true,
+            discountAmount: lockedOrder.discountAmount || 0,
+            seasonRateAmount: lockedOrder.seasonRateAmount || 0,
+            deliveryCost: lockedOrder.deliveryCost || 0,
+            tip: lockedOrder.tip || 0,
+          });
+          newIva = v4Round.iva;
+          newService = v4Round.serviceCharge;
+          newTotal = v4Round.total;
+        } else {
+          const ivaPercent = restaurant.ivaPercent || 0;
+          const servicePercent = restaurant.servicePercent || 0;
+          const ivaIncluded = restaurant.ivaOnTable ?? false;
+          const serviceIncluded = restaurant.serviceOnTable ?? false;
+          newIva = (ivaPercent > 0 && !ivaIncluded) ? roundNum(newSubtotal * (ivaPercent / 100)) : 0;
+          newService = (isTableOrder && servicePercent > 0 && !serviceIncluded) ? roundNum(newSubtotal * (servicePercent / 100)) : 0;
+          newTotal = roundNum(
+            newSubtotal - (lockedOrder.discountAmount || 0) + (lockedOrder.seasonRateAmount || 0) + newIva + newService + (lockedOrder.deliveryCost || 0) + (lockedOrder.tip || 0)
+          );
+        }
+
+        // 4. Insertar OrderItem registrando el descuento REALMENTE ejecutado bajo bloqueo
+        const createdRoundItems: Array<{ id: string; dishId: string | null; unitsDeducted: number | null; dishName: string; price: number; quantity: number; notes: string | null }> = [];
         for (const it of verifiedRoundItems) {
           const dishDeducted = actualDeductedByDish.get(it.dishId) ?? 0;
           const lineUnitsDeducted = dishDeducted > 0 ? it.quantity : 0;
           const itemCreated = await tx.orderItem.create({
             data: {
-              orderId: existingComanda.id,
+              orderId: lockedOrder.id,
               dishId: it.dishId,
               unitsDeducted: lineUnitsDeducted,
               dishName: it.dishName,
@@ -3446,31 +3491,67 @@ export async function createOrderAction(data: {
           createdRoundItems.push(itemCreated);
         }
 
+        const updatedAttempts = roundKey ? [...freshAttempts, roundKey] : freshAttempts;
+        const existingPendingMap =
+          freshRoundMeta && typeof freshRoundMeta.pendingRoundAttempts === "object" && freshRoundMeta.pendingRoundAttempts !== null
+            ? { ...freshRoundMeta.pendingRoundAttempts }
+            : {};
+        if (roundKey) {
+          existingPendingMap[roundKey] = createdRoundItems.map((i) => i.id);
+        }
+        const finalRoundPaymentDetails = JSON.stringify({
+          ...stripClientPricingFields(freshRoundMeta),
+          ...(existingSnapshot ? { pricing_version: existingSnapshot.pricingVersion, pricing_snapshot: existingSnapshot } : {}),
+          details: data.paymentDetails || freshRoundMeta.details || null,
+          roundAttempts: updatedAttempts,
+          pendingRoundAttempts: existingPendingMap,
+        });
+
         await tx.order.update({
-          where: { id: existingComanda.id },
+          where: { id: lockedOrder.id },
           data: {
             subtotal: newSubtotal,
             iva: newIva,
             serviceCharge: newService,
             total: newTotal,
-            paymentDetails: updatedPaymentDetails,
+            paymentDetails: finalRoundPaymentDetails,
             kdsDispatched: false,
           },
         });
+
+        return {
+          created: {
+            orderId: String(lockedOrder.id),
+            orderNumber: Number(lockedOrder.orderNumber) || 1,
+            createdRoundItems,
+            newSubtotal,
+            newIva,
+            newService,
+            newTotal,
+          },
+        };
       });
 
+      if ("aborted" in txOutcome && txOutcome.aborted) {
+        return { error: txOutcome.aborted.error, errorCode: txOutcome.aborted.errorCode };
+      }
+      if ("retryResult" in txOutcome && txOutcome.retryResult) {
+        return txOutcome.retryResult;
+      }
+
+      const { orderId: finalRoundOrderId, orderNumber: finalRoundOrderNumber, createdRoundItems, newSubtotal, newIva, newService, newTotal } = txOutcome.created!;
       const dispatchToken = signKdsDispatchToken({
-        orderId: existingComanda.id,
+        orderId: finalRoundOrderId,
         restaurantId: existingComanda.restaurantId,
         total: newTotal,
-        orderNumber: existingComanda.orderNumber || 1,
+        orderNumber: finalRoundOrderNumber,
         purpose: "kds_dispatch",
       });
 
       return {
         success: true,
-        orderId: existingComanda.id,
-        orderNumber: existingComanda.orderNumber || 1,
+        orderId: finalRoundOrderId,
+        orderNumber: finalRoundOrderNumber,
         dispatchToken,
         isRound: true,
         isRetry: false,

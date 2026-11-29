@@ -3,6 +3,11 @@ import { pool, ensureDbTables } from "@/lib/db-pool";
 import { prisma } from "@/lib/db";
 import { verifyOrderStaffAuth } from "@/lib/order-auth";
 import {
+  extractPricingSnapshot,
+  calculateV4OrderTotals,
+  calculatePostOrderTotals,
+} from "@/lib/order-pricing";
+import {
   emitPedidoActualizado,
   emitPedidoCancelado,
   emitItemCancelado,
@@ -150,6 +155,17 @@ export async function POST(
       );
     }
 
+    // 3.5. Orden global canónico de bloqueos: pedidos FOR UPDATE -> "Order" FOR UPDATE -> "Dish" FOR UPDATE
+    const { rows: lockedCloseOrderRows } = await client.query(
+      `SELECT id, "isTest", status, "paymentDetails",
+              "discountAmount"::float AS "discountAmount",
+              "seasonRateAmount"::float AS "seasonRateAmount",
+              "deliveryCost"::float AS "deliveryCost",
+              tip::float AS tip
+       FROM "Order" WHERE id = $1 FOR UPDATE`,
+      [pedidoId]
+    );
+
     // 4. Determinar si cocina ya aceptó o inició la preparación de ESTA LÍNEA ESPECÍFICA
     // Criterio técnico y de negocio aprobado:
     // - Para cancelar, consulta la aceptación de CADA LÍNEA (item.estado_item), no solo el estado general del pedido.
@@ -295,39 +311,66 @@ export async function POST(
     }
 
     const isTable = !String(item.mesa || "").toLowerCase().includes("delivery") && !String(item.mesa || "").toLowerCase().includes("llevar");
-    const ivaIncluded = restConfig.ivaOnTable === true
-      ? true
-      : (restConfig.ivaOnTable === false
-          ? false
-          : (isTable ? restConfig.ivaOnTable : restConfig.ivaOnTakeout));
-    const serviceIncluded = restConfig.serviceOnTable === true
-      ? true
-      : (restConfig.serviceOnTable === false
-          ? false
-          : (isTable ? restConfig.serviceOnTable : restConfig.serviceOnTakeout));
 
     let meta: any = {};
     try {
       meta = typeof item.metadata === "string" ? JSON.parse(item.metadata) : (item.metadata || {});
     } catch {}
-    const deliveryCost = typeof meta?.costo_envio === "number" ? meta.costo_envio : 0;
 
-    const calcIva = (activeRemainingItems.length > 0 && restConfig.ivaPercent > 0 && !ivaIncluded)
-      ? Math.round(remainingSubtotal * (restConfig.ivaPercent / 100) * 100) / 100
-      : 0;
-    const calcService = (activeRemainingItems.length > 0 && isTable && restConfig.servicePercent > 0 && !serviceIncluded)
-      ? Math.round(remainingSubtotal * (restConfig.servicePercent / 100) * 100) / 100
-      : 0;
-    const newTotal = activeRemainingItems.length > 0
-      ? Math.round((remainingSubtotal + calcIva + calcService + deliveryCost) * 100) / 100
-      : 0;
+    const lockedCloseOrder = lockedCloseOrderRows[0] || null;
+    const existingSnapshot =
+      extractPricingSnapshot(meta) ??
+      extractPricingSnapshot(lockedCloseOrder?.paymentDetails);
 
-    meta.subtotal = remainingSubtotal;
-    meta.iva = calcIva;
-    meta.service_charge = calcService;
+    const deliveryCost = typeof lockedCloseOrder?.deliveryCost === "number"
+      ? lockedCloseOrder.deliveryCost
+      : (typeof meta?.costo_envio === "number" ? meta.costo_envio : 0);
+    const discountAmount = typeof lockedCloseOrder?.discountAmount === "number"
+      ? lockedCloseOrder.discountAmount
+      : (Number(meta?.discount_amount ?? meta?.descuento) || 0);
+    const seasonRateAmount = typeof lockedCloseOrder?.seasonRateAmount === "number"
+      ? lockedCloseOrder.seasonRateAmount
+      : (Number(meta?.season_rate_amount ?? meta?.temporada) || 0);
+    const tipAmount = typeof lockedCloseOrder?.tip === "number"
+      ? lockedCloseOrder.tip
+      : (Number(meta?.tip ?? meta?.propina) || 0);
+
+    const matCharges = existingSnapshot
+      ? calculateV4OrderTotals({
+          itemsSubtotal: remainingSubtotal,
+          isTable,
+          snapshot: existingSnapshot,
+          hasActiveItems: activeRemainingItems.length > 0,
+          discountAmount,
+          seasonRateAmount,
+          deliveryCost,
+          tip: tipAmount,
+        })
+      : calculatePostOrderTotals({
+          itemsSubtotal: remainingSubtotal,
+          isTable,
+          config: restConfig,
+          hasActiveItems: activeRemainingItems.length > 0,
+          discountAmount,
+          seasonRateAmount,
+          deliveryCost,
+          tip: tipAmount,
+        });
+
+    const newTotal = matCharges.total;
+    meta.subtotal = matCharges.subtotal;
+    meta.iva = matCharges.iva;
+    meta.service_charge = matCharges.serviceCharge;
+    if (existingSnapshot) {
+      meta.pricing_version = existingSnapshot.pricingVersion;
+      meta.pricing_snapshot = existingSnapshot;
+    }
 
     let orderWasCancelled = false;
     let finalOrder: any = null;
+    let authTotalForPayload = newTotal;
+    let authChargesForPayload = matCharges;
+    let pendingItemsForResponse: any[] = [];
 
     // Regla 5:
     // Conserva el historial. Recalcula la cuenta solo con las líneas activas; si no queda ninguna,
@@ -353,6 +396,48 @@ export async function POST(
       );
       finalOrder = cancelledOrderRows[0];
 
+      // Cerrar también cualquier OrderItem de ronda pendiente aún sin materializar y reponer su débito real bajo bloqueo
+      if (lockedCloseOrderRows.length > 0) {
+        const lockedCloseOrder = lockedCloseOrderRows[0];
+        const isClosedOrderDemo = Boolean(item.es_prueba) || Boolean(lockedCloseOrder.isTest);
+        const { rows: pendingOrderItems } = await client.query(
+          `SELECT id, "dishId", quantity, "unitsDeducted"
+           FROM "OrderItem"
+           WHERE "orderId" = $1 AND "sourcePedidoItemId" IS NULL AND "lineStatus" = 'ACTIVE'
+           ORDER BY "dishId" ASC, id ASC
+           FOR UPDATE`,
+          [pedidoId]
+        );
+
+        for (const pendingOi of pendingOrderItems) {
+          const pendingUnits = typeof pendingOi.unitsDeducted === "number" ? pendingOi.unitsDeducted : 0;
+          if (!isClosedOrderDemo && pendingOi.dishId && pendingUnits > 0) {
+            const { rows: pendingDishRows } = await client.query(
+              `SELECT id, stock, "trackStock"
+               FROM "Dish"
+               WHERE id = $1 AND ("restaurantId" = $2 OR "restaurantId" IN (SELECT id FROM "Restaurant" WHERE id = $2 OR slug = $2))
+               LIMIT 1
+               FOR UPDATE`,
+              [pendingOi.dishId, item.negocio_id]
+            );
+            if (pendingDishRows.length > 0) {
+              const pDish = pendingDishRows[0];
+              const qtyPendingReturn = Math.min(Number(pendingOi.quantity) || 1, pendingUnits);
+              if (pDish.trackStock && typeof pDish.stock === "number" && qtyPendingReturn > 0) {
+                await client.query(
+                  `UPDATE "Dish" SET stock = $1 WHERE id = $2`,
+                  [Number(pDish.stock) + qtyPendingReturn, pDish.id]
+                );
+              }
+            }
+          }
+          await client.query(
+            `UPDATE "OrderItem" SET "lineStatus" = 'CANCELLED' WHERE id = $1`,
+            [pendingOi.id]
+          );
+        }
+      }
+
       // Sincronizar espejo Order en la MISMA transacción de PostgreSQL
       await client.query(
         `UPDATE "Order"
@@ -361,6 +446,7 @@ export async function POST(
              subtotal = 0,
              iva = 0,
              "serviceCharge" = 0,
+             "kdsDispatched" = true,
              "updatedAt" = NOW()
          WHERE id = $1`,
         [pedidoId]
@@ -398,6 +484,59 @@ export async function POST(
       finalOrder = updatedOrderRows[0];
 
       // Sincronizar espejo Order en la MISMA transacción de PostgreSQL
+      // Incluye líneas ACTIVE aún pendientes de despacho/materialización con la misma política fiscal/snapshot del pedido
+      const { rows: allActiveOi } = await client.query(
+        `SELECT price::float, quantity FROM "OrderItem"
+         WHERE "orderId" = $1 AND "lineStatus" = 'ACTIVE'`,
+        [pedidoId]
+      );
+      const authRemainingSubtotal = allActiveOi.reduce(
+        (acc: number, it: any) => acc + (Number(it.price) || 0) * (parseInt(String(it.quantity)) || 1),
+        0
+      );
+      const authCharges = existingSnapshot
+        ? calculateV4OrderTotals({
+            itemsSubtotal: authRemainingSubtotal,
+            isTable,
+            snapshot: existingSnapshot,
+            hasActiveItems: allActiveOi.length > 0,
+            discountAmount,
+            seasonRateAmount,
+            deliveryCost,
+            tip: tipAmount,
+          })
+        : calculatePostOrderTotals({
+            itemsSubtotal: authRemainingSubtotal,
+            isTable,
+            config: restConfig,
+            hasActiveItems: allActiveOi.length > 0,
+            discountAmount,
+            seasonRateAmount,
+            deliveryCost,
+            tip: tipAmount,
+          });
+      authTotalForPayload = authCharges.total;
+      authChargesForPayload = authCharges;
+
+      const { rows: pendingOiRows } = await client.query(
+        `SELECT id, "dishId", "dishName", price::float AS price, quantity, notes
+         FROM "OrderItem"
+         WHERE "orderId" = $1 AND "sourcePedidoItemId" IS NULL AND "lineStatus" = 'ACTIVE'
+         ORDER BY id ASC`,
+        [pedidoId]
+      );
+      pendingItemsForResponse = pendingOiRows.map((oi: any) => ({
+        id: oi.id,
+        dishId: oi.dishId || null,
+        nombre: oi.dishName,
+        cantidad: oi.quantity,
+        precio: oi.price,
+        notas: oi.notes || null,
+        es_añadido: true,
+        estado_item: "pendiente_despacho",
+        pendiente_despacho: true,
+      }));
+
       const prismaStatus = targetOrderEstado === "nuevo" ? "PENDING" : "ACTIVE";
       await client.query(
         `UPDATE "Order"
@@ -408,7 +547,7 @@ export async function POST(
              status = $5,
              "updatedAt" = NOW()
          WHERE id = $6`,
-        [newTotal, remainingSubtotal, calcIva, calcService, prismaStatus, pedidoId]
+        [authCharges.total, authCharges.subtotal, authCharges.iva, authCharges.serviceCharge, prismaStatus, pedidoId]
       );
     }
 
@@ -421,13 +560,13 @@ export async function POST(
     await client.query("COMMIT");
 
     // 9. Obtener camarero y lista de items activos
-    let camareroNombre = "Sin camarero";
+    let camareroNombre: string | null = null;
     if (finalOrder?.camarero_id) {
       const { rows: camRows } = await pool.query(
         "SELECT nombre FROM camareros WHERE id = $1",
         [finalOrder.camarero_id]
       );
-      if (camRows[0]) camareroNombre = camRows[0].nombre;
+      if (camRows[0]?.nombre) camareroNombre = camRows[0].nombre;
     }
 
     const { rows: remainingItems } = await pool.query(
@@ -438,10 +577,38 @@ export async function POST(
       [pedidoId]
     );
 
+    const responseMetadata = orderWasCancelled
+      ? {
+          ...meta,
+          subtotal: 0,
+          iva: 0,
+          service_charge: 0,
+          total: 0,
+          materialized_subtotal: 0,
+          materialized_iva: 0,
+          materialized_service_charge: 0,
+          materialized_total: 0,
+        }
+      : {
+          ...meta,
+          subtotal: authChargesForPayload.subtotal,
+          iva: authChargesForPayload.iva,
+          service_charge: authChargesForPayload.serviceCharge,
+          total: authTotalForPayload,
+          materialized_subtotal: matCharges.subtotal,
+          materialized_iva: matCharges.iva,
+          materialized_service_charge: matCharges.serviceCharge,
+          materialized_total: newTotal,
+        };
+
     const fullOrderPayload = {
       ...finalOrder,
+      total: orderWasCancelled ? 0 : authTotalForPayload,
+      materialized_total: orderWasCancelled ? 0 : newTotal,
+      metadata: responseMetadata,
       camarero_nombre: camareroNombre,
       items: remainingItems,
+      pending_items: orderWasCancelled ? [] : pendingItemsForResponse,
     };
 
     // 10. Emitir eventos en tiempo real ÚNICAMENTE DESPUÉS DEL COMMIT
