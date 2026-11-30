@@ -10,6 +10,7 @@ import { syncSinglePedidoToPrisma, reconcileUndispatchedOrders } from "@/lib/ord
 import { verifyKdsDispatchToken, signTableSessionToken, verifyTableSessionToken } from "@/lib/jwt";
 import { getUserSession, getSuperAdminSession } from "@/lib/auth";
 import { verifyOrderStaffAuth, verifyTableSessionAuth, extractTableToken, TableAuthContext } from "@/lib/order-auth";
+import { syncRestaurantToNegocio } from "@/lib/negocios-sync";
 import { cookies } from "next/headers";
 import { __testDispatchHooks } from "@/lib/caja-test-hooks";
 import {
@@ -1032,37 +1033,50 @@ export async function POST(req: NextRequest) {
 
     let negocioDbId: string | null = null;
 
-    // Consultar en "negocios"
+    // Consultar en "negocios" sin fallback a otros comercios
     const { rows: negRows } = await pool.query(
-      `SELECT id, nombre, slug FROM negocios WHERE id::text = $1 OR slug = $2 LIMIT 1`,
+      `SELECT id::text AS id, nombre, slug FROM negocios WHERE id::text = $1 OR slug = $2`,
       [effectiveRestId || "", businessSlug || ""]
     );
+    if (negRows.length > 1) {
+      return NextResponse.json(
+        { ok: false, error: "Conflicto de identidad en negocios para este comercio." },
+        { status: 409 }
+      );
+    }
     if (negRows[0]) {
+      if (businessSlug && negRows[0].slug && negRows[0].slug !== businessSlug) {
+        return NextResponse.json(
+          { ok: false, error: "El identificador y el slug del negocio no coinciden." },
+          { status: 400 }
+        );
+      }
       negocioDbId = negRows[0].id;
       if (!businessName || businessName === "Comercio") businessName = negRows[0].nombre;
     } else {
-      // Sincronizar negocio en tabla negocios si aún no existe para garantizar foreign keys válidas
-      const isUuid = restaurantPrismaId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(restaurantPrismaId);
-      const { rows: createdNeg } = await pool.query(
-        `INSERT INTO negocios (id, nombre, slug, numero_mesas)
-         VALUES (${isUuid ? "$1::uuid" : "gen_random_uuid()"}, $2, $3, 10)
-         ON CONFLICT (slug) DO UPDATE SET nombre = EXCLUDED.nombre
-         RETURNING id`,
-        isUuid
-          ? [restaurantPrismaId, businessName, businessSlug || `negocio-${Date.now()}`]
-          : [businessName, businessSlug || `negocio-${Date.now()}`]
+      const syncNeg = await syncRestaurantToNegocio(
+        {
+          id: restaurantPrismaId,
+          name: businessName,
+          slug: businessSlug || "",
+          tablesConfig: (resolvedStore as any)?.tablesConfig,
+        },
+        { mode: "sync" }
       );
-      if (createdNeg[0]) {
-        negocioDbId = createdNeg[0].id;
+      if (!syncNeg.ok || !syncNeg.negocioId) {
+        return NextResponse.json(
+          { ok: false, error: syncNeg.error || "No se pudo verificar el negocio destino del pedido." },
+          { status: syncNeg.conflict ? 409 : 400 }
+        );
       }
+      negocioDbId = syncNeg.negocioId;
     }
 
     if (!negocioDbId) {
-      const { rows: fallbackNeg } = await pool.query("SELECT id, nombre FROM negocios LIMIT 1");
-      if (fallbackNeg[0]) {
-        negocioDbId = fallbackNeg[0].id;
-        businessName = fallbackNeg[0].nombre;
-      }
+      return NextResponse.json(
+        { ok: false, error: "No se pudo identificar el comercio destino del pedido." },
+        { status: 400 }
+      );
     }
 
     const resolvedNegocioId = negocioDbId;

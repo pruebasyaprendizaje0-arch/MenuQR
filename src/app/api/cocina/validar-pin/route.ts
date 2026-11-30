@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { getUserSession, getSuperAdminSession } from "@/lib/auth";
 import { verifyPinHash } from "@/lib/security-pins";
 import { signStaffToken } from "@/lib/jwt";
 import {
@@ -30,7 +31,7 @@ export async function POST(req: NextRequest) {
 
     const restaurant = await prisma.restaurant.findUnique({
       where: { slug },
-      select: { id: true, name: true, customLabels: true },
+      select: { id: true, userId: true, name: true, customLabels: true },
     });
 
     if (!restaurant) {
@@ -52,38 +53,37 @@ export async function POST(req: NextRequest) {
     const kitchenPinHash = typeof customObj.kitchenPinHash === "string" ? customObj.kitchenPinHash.trim() : "";
     const kitchenPinRequired = Boolean(customObj.kitchenPinRequired && kitchenPinHash);
 
-    // Si no se requiere PIN configurado, es acceso libre concedido y se emite credencial de personal
+    // Política privada: cuando no hay PIN configurado, solo dueño o superadmin autenticados pueden entrar
     if (!kitchenPinRequired || !kitchenPinHash) {
-      const token = signStaffToken({
-        role: "COCINA",
-        negocioId: restaurant.id,
-      });
+      const isSuperAdmin = await getSuperAdminSession();
+      const userSession = await getUserSession();
+      const isOwner = Boolean(
+        userSession?.userId &&
+          (userSession.restaurantId === restaurant.id || restaurant.userId === userSession.userId)
+      );
 
-      const res = NextResponse.json({
+      if (!isSuperAdmin && !isOwner) {
+        const res = NextResponse.json(
+          {
+            ok: false,
+            valido: false,
+            required: false,
+            error: "Acceso privado: inicia sesión como dueño o configura un PIN de cocina para este negocio.",
+          },
+          { status: 401 }
+        );
+        res.cookies.delete("staff_session");
+        res.cookies.delete(`cocina_session_${slug}`);
+        return res;
+      }
+
+      return NextResponse.json({
         ok: true,
         valido: true,
         required: false,
-        token,
-        message: "Acceso libre concedido a Cocina KDS",
+        authorizedBy: isSuperAdmin ? "SUPERADMIN" : "OWNER",
+        message: "Acceso privado autorizado por sesión.",
       });
-
-      res.cookies.set("staff_session", token, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        path: "/",
-        sameSite: "lax",
-        maxAge: 24 * 3600,
-      });
-
-      res.cookies.set(`cocina_session_${slug}`, token, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        path: "/",
-        sameSite: "lax",
-        maxAge: 24 * 3600,
-      });
-
-      return res;
     }
 
     // Rate Limiting anti fuerza bruta (por negocio de cocina + por IP de origen)
@@ -111,6 +111,7 @@ export async function POST(req: NextRequest) {
       const token = signStaffToken({
         role: "COCINA",
         negocioId: restaurant.id,
+        authMethod: "pin",
       });
 
       const res = NextResponse.json({

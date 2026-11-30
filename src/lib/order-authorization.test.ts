@@ -137,7 +137,7 @@ async function runOrderAuthorizationSuite() {
   });
 
   await test("Petición con token de Cocina en Header Bearer para el mismo negocio es ACEPTADA (200)", async () => {
-    const token = signStaffToken({ role: "COCINA", negocioId: negocioA });
+    const token = signStaffToken({ role: "COCINA", negocioId: negocioA, authMethod: "pin" });
     const req = new NextRequest("http://localhost:3000/api/pedidos?negocio_id=" + negocioA, {
       headers: {
         Authorization: `Bearer ${token}`,
@@ -202,7 +202,7 @@ async function runOrderAuthorizationSuite() {
   });
 
   await test("Soporte de cookies de sesión de personal (staff_session / cocina_session)", async () => {
-    const token = signStaffToken({ role: "COCINA", negocioId: negocioA });
+    const token = signStaffToken({ role: "COCINA", negocioId: negocioA, authMethod: "pin" });
     const req = new NextRequest("http://localhost:3000/api/pedidos?negocio_id=" + negocioA, {
       headers: {
         cookie: `staff_session=${token}`,
@@ -213,6 +213,19 @@ async function runOrderAuthorizationSuite() {
     assert.strictEqual(auth.authorized, true);
     assert.strictEqual(auth.role, "COCINA");
     assert.strictEqual(auth.negocioId, negocioA);
+  });
+
+  await test("Token de Cocina anónimo previo (sin authMethod='pin') es RECHAZADO con 401", async () => {
+    const legacyAnonToken = signStaffToken({ role: "COCINA", negocioId: negocioA });
+    const req = new NextRequest("http://localhost:3000/api/pedidos?negocio_id=" + negocioA, {
+      headers: {
+        Authorization: `Bearer ${legacyAnonToken}`,
+      },
+    });
+
+    const auth = await verifyOrderStaffAuth(req, negocioA);
+    assert.strictEqual(auth.authorized, false);
+    assert.strictEqual(auth.status, 401);
   });
 
   // 4. Sesiones Activas de Mesa para Comensales (Resolución de Regresión y Privacidad Estricta)

@@ -100,6 +100,7 @@ export interface StaffSessionPayload {
   negocioId: string;
   staffId?: string;
   staffNombre?: string;
+  authMethod?: "pin" | "session";
   purpose: "staff_session";
 }
 

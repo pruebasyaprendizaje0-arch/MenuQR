@@ -84,19 +84,27 @@ export function CocinaClient({
   initialSlug,
   negocioNombre,
   kitchenPinRequired = false,
+  hasPrivateAccessSession = false,
 }: {
   initialSlug: string;
   negocioNombre?: string;
   kitchenPinRequired?: boolean;
+  hasPrivateAccessSession?: boolean;
 }) {
   const [negocio, setNegocio] = useState<Negocio | null>(null);
+  const [negocioError, setNegocioError] = useState<string | null>(null);
   const [pedidos, setPedidos] = useState<Pedido[]>([]);
   const [productos, setProductos] = useState<Producto[]>([]);
   const [loading, setLoading] = useState(true);
 
+  const canAutoUnlockWithoutPin = !kitchenPinRequired && Boolean(hasPrivateAccessSession);
+
   // Estado de bloqueo por PIN de seguridad de Cocina KDS y montaje inicial para SSR/Hydration
   const [isMounted, setIsMounted] = useState(false);
-  const [isKitchenUnlocked, setIsKitchenUnlocked] = useState(!kitchenPinRequired);
+  const [isKitchenUnlocked, setIsKitchenUnlocked] = useState(
+    kitchenPinRequired ? false : canAutoUnlockWithoutPin
+  );
+  const [staffTokenReady, setStaffTokenReady] = useState(canAutoUnlockWithoutPin);
   const [baseUrl, setBaseUrl] = useState("");
 
   useEffect(() => {
@@ -106,27 +114,19 @@ export function CocinaClient({
       try {
         const saved = sessionStorage.getItem(`menuqr_cocina_unlocked_${initialSlug}`) === "true";
         setIsKitchenUnlocked(saved);
+        setStaffTokenReady(saved);
       } catch {
         setIsKitchenUnlocked(false);
+        setStaffTokenReady(false);
       }
+    } else if (hasPrivateAccessSession) {
+      setIsKitchenUnlocked(true);
+      setStaffTokenReady(true);
     } else {
-      // Auto-adquirir token de sesión de cocina cuando el negocio no requiere PIN
-      fetch("/api/cocina/validar-pin", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ slug: initialSlug }),
-      })
-        .then((r) => r.json())
-        .then((d) => {
-          if (d.ok && d.token) {
-            try {
-              sessionStorage.setItem(`menuqr_staff_token_${initialSlug}`, d.token);
-            } catch {}
-          }
-        })
-        .catch(() => {});
+      setIsKitchenUnlocked(false);
+      setStaffTokenReady(false);
     }
-  }, [kitchenPinRequired, initialSlug]);
+  }, [kitchenPinRequired, hasPrivateAccessSession, initialSlug]);
 
   const handleLockKitchen = () => {
     try {
@@ -277,21 +277,60 @@ export function CocinaClient({
     }
   };
 
-  // 2. Cargar negocio específico por slug
+  // 2. Cargar negocio específico por slug (coincidencia estricta, sin fallback a otro negocio)
   useEffect(() => {
+    if (!kitchenPinRequired && !hasPrivateAccessSession) {
+      setLoading(false);
+      return;
+    }
+    let active = true;
     async function loadNegocio() {
+      const targetSlug = (initialSlug || "").trim();
+      if (!targetSlug) {
+        if (active) {
+          setNegocio(null);
+          setNegocioError("Slug de cocina no especificado.");
+          setLoading(false);
+        }
+        return;
+      }
       try {
-        const res = await fetch(`/api/negocios?slug=${encodeURIComponent(initialSlug)}`);
+        const res = await fetch(`/api/negocios?slug=${encodeURIComponent(targetSlug)}`, {
+          cache: "no-store",
+        });
         const data = await res.json();
-        if (data.ok && Array.isArray(data.negocios) && data.negocios.length > 0) {
-          setNegocio(data.negocios[0]);
+        const matched =
+          res.ok && data.ok && Array.isArray(data.negocios)
+            ? data.negocios.find(
+                (n: any) =>
+                  String(n?.slug || "").trim().toLowerCase() === targetSlug.toLowerCase()
+              )
+            : null;
+        if (!active) return;
+        if (matched) {
+          setNegocioError(null);
+          setNegocio(matched);
+        } else {
+          setNegocio(null);
+          setNegocioError(
+            data?.error || `No se encontró o no está autorizado el negocio "${targetSlug}".`
+          );
+          setLoading(false);
         }
       } catch (err) {
         console.error("Error loading negocio by slug:", err);
+        if (active) {
+          setNegocio(null);
+          setNegocioError(`No se pudo cargar la cocina para "${targetSlug}".`);
+          setLoading(false);
+        }
       }
     }
     loadNegocio();
-  }, [initialSlug]);
+    return () => {
+      active = false;
+    };
+  }, [initialSlug, kitchenPinRequired, hasPrivateAccessSession]);
 
   // 3. Cargar datos iniciales
   useEffect(() => {
@@ -363,13 +402,19 @@ export function CocinaClient({
 
   // 5. Canal en Tiempo Real Primario: Socket.IO (WebSocket de alto rendimiento)
   useEffect(() => {
-    if (!negocio?.id) return;
+    if (!negocio?.id || !isKitchenUnlocked || (!kitchenPinRequired && !staffTokenReady)) return;
+
+    let staffToken: string | undefined;
+    try {
+      staffToken = sessionStorage.getItem(`menuqr_staff_token_${initialSlug}`) || undefined;
+    } catch {}
 
     const socket = io({
       path: "/api/socket",
       addTrailingSlash: false,
       transports: ["polling", "websocket"],
       query: { negocio_id: negocio.id },
+      ...(staffToken ? { auth: { token: staffToken } } : {}),
     });
 
     socketRef.current = socket;
@@ -391,7 +436,10 @@ export function CocinaClient({
       setIsLiveConnected(false);
     });
 
-    socket.on("nuevo_pedido", (nuevoPedido: Pedido) => {
+    socket.on("nuevo_pedido", (nuevoPedido: Pedido & { negocio_id?: string }) => {
+      if (nuevoPedido?.negocio_id && nuevoPedido.negocio_id !== negocio.id) {
+        return;
+      }
       triggerAudioAlert("nuevo");
       setPedidos((prev) => {
         if (prev.some((p) => p.id === nuevoPedido.id)) {
@@ -464,6 +512,9 @@ export function CocinaClient({
     });
 
     socket.on("pedido_actualizado", (pedidoActualizado: any) => {
+      if (pedidoActualizado?.negocio_id && pedidoActualizado.negocio_id !== negocio.id) {
+        return;
+      }
       if (pedidoActualizado.estado === "en_cocina") {
         triggerAudioAlert("cocina");
       } else if (pedidoActualizado.estado === "listo") {
@@ -486,6 +537,9 @@ export function CocinaClient({
     });
 
     socket.on("producto_actualizado", (prodActualizado: any) => {
+      if (prodActualizado?.negocio_id && prodActualizado.negocio_id !== negocio.id) {
+        return;
+      }
       setProductos((prev) =>
         prev.map((p) =>
           p.id === prodActualizado.id
@@ -502,6 +556,9 @@ export function CocinaClient({
     });
 
     socket.on("item_cancelado", (data: any) => {
+      if (data?.negocio_id && data.negocio_id !== negocio.id) {
+        return;
+      }
       if (data?.cancelado_por === "mesero") {
         triggerAudioAlert("cancelacion");
         setAlertBanner({
@@ -514,6 +571,9 @@ export function CocinaClient({
     });
 
     socket.on("pedido_cancelado", (data: any) => {
+      if (data?.negocio_id && data.negocio_id !== negocio.id) {
+        return;
+      }
       setPedidos((prev) => prev.filter((p) => p.id !== data.pedido_id));
       if (data?.cancelado_por === "mesero") {
         triggerAudioAlert("cancelacion");
@@ -529,7 +589,7 @@ export function CocinaClient({
     return () => {
       socket.disconnect();
     };
-  }, [negocio?.id, triggerAudioAlert]);
+  }, [negocio?.id, isKitchenUnlocked, kitchenPinRequired, staffTokenReady, initialSlug, triggerAudioAlert]);
 
   // Manejar confirmación de cancelación de plato individual (Opción 2)
   const handleConfirmCancelItem = async () => {
@@ -1024,6 +1084,69 @@ export function CocinaClient({
         negocioNombre={negocioNombre || negocio?.nombre || initialSlug}
         onUnlock={() => setIsKitchenUnlocked(true)}
       />
+    );
+  }
+
+  // Política privada: sin PIN configurado ni sesión de dueño/superadmin, bloquear acceso anónimo con indicación clara
+  if (!kitchenPinRequired && !hasPrivateAccessSession) {
+    return (
+      <div
+        data-testid="cocina-private-access-screen"
+        className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4"
+      >
+        <div className="max-w-md w-full bg-slate-900 border border-amber-500/30 rounded-3xl p-8 text-center shadow-2xl space-y-4">
+          <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-400 flex items-center justify-center mx-auto">
+            <Lock className="w-8 h-8" />
+          </div>
+          <h1 className="text-xl font-bold tracking-tight text-white">
+            Acceso Privado a Cocina
+          </h1>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            La pantalla de cocina de <strong>{negocioNombre || initialSlug}</strong> es privada. Para ingresar, inicia sesión como dueño/administrador o configura un PIN de acceso para cocina en el panel administrativo.
+          </p>
+          <div className="pt-2 flex flex-col gap-2">
+            <a
+              href="/login"
+              className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition"
+            >
+              Iniciar sesión como Dueño
+            </a>
+            <a
+              href={`/${initialSlug}`}
+              className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs transition"
+            >
+              Volver al menú del negocio
+            </a>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (negocioError && !negocio) {
+    return (
+      <div
+        data-testid="cocina-error-screen"
+        className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4"
+      >
+        <div className="max-w-md w-full bg-slate-900 border border-rose-500/30 rounded-3xl p-8 text-center shadow-2xl space-y-4">
+          <div className="w-14 h-14 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-400 flex items-center justify-center mx-auto">
+            <AlertTriangle className="w-8 h-8" />
+          </div>
+          <h1 className="text-xl font-bold tracking-tight text-white">
+            Cocina no disponible para este negocio
+          </h1>
+          <p className="text-xs text-slate-300 leading-relaxed">{negocioError}</p>
+          <div className="pt-2 flex flex-col gap-2">
+            <a
+              href={`/${initialSlug}`}
+              className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs transition"
+            >
+              Volver al menú público
+            </a>
+          </div>
+        </div>
+      </div>
     );
   }
 

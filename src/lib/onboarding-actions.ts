@@ -5,6 +5,7 @@ import { prismaTenant } from "@/lib/db";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { notificarSuperAdmin } from "@/lib/telegramAdmin";
+import { checkNegocioSlugAvailable, syncRestaurantToNegocio } from "@/lib/negocios-sync";
 
 export async function createGoogleBusinessAction(prevState: unknown, formData: FormData) {
   const session = await getUserSession();
@@ -132,6 +133,11 @@ export async function createGoogleBusinessAction(prevState: unknown, formData: F
     { id: "km-4", label: "Más de 10 KM", price: 6.0, minOrder: 0 },
   ]);
 
+  const slugCheck = await checkNegocioSlugAvailable(cleanSlug);
+  if (!slugCheck.available) {
+    return { error: slugCheck.error || "El identificador (slug) ya está en uso en negocios." };
+  }
+
   const restaurant = await prismaTenant.restaurant.create({
     data: {
       userId: session.userId,
@@ -148,6 +154,20 @@ export async function createGoogleBusinessAction(prevState: unknown, formData: F
       customLabels: customLabelsInitial,
     },
   });
+
+  const syncRes = await syncRestaurantToNegocio(
+    {
+      id: restaurant.id,
+      name: restaurant.name,
+      slug: restaurant.slug,
+      tablesConfig: restaurant.tablesConfig,
+    },
+    { mode: "create" }
+  );
+  if (!syncRes.ok) {
+    await prismaTenant.restaurant.delete({ where: { id: restaurant.id } }).catch(() => {});
+    return { error: syncRes.error || "No se pudo vincular el negocio en cocina." };
+  }
 
   const telefono =
     (formData.get("whatsapp") as string) ||

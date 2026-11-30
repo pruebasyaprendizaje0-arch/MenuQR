@@ -4,6 +4,7 @@ import { getUserSession, getSuperAdminSession } from "@/lib/auth";
 import { verifyStaffToken, verifyTableSessionToken, StaffRole, TableSessionPayload } from "@/lib/jwt";
 import { prisma } from "@/lib/db";
 import { pool } from "@/lib/db-pool";
+import { validateKitchenStaffTokenPolicy } from "@/lib/kitchen-token-check";
 
 export interface OrderAuthContext {
   authorized: boolean;
@@ -103,6 +104,14 @@ export async function verifyOrderStaffAuth(
           authorized: false,
           error: "No autorizado para operar en un negocio ajeno.",
           status: 403,
+        };
+      }
+      const kitchenCheck = await validateKitchenStaffTokenPolicy(decoded);
+      if (!kitchenCheck.valid) {
+        return {
+          authorized: false,
+          error: kitchenCheck.reason || "Credencial de cocina no válida bajo acceso privado.",
+          status: 401,
         };
       }
       return {

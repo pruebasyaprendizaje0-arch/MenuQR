@@ -21,6 +21,7 @@ import { recordSlugChange, sanitizeSlug } from "@/lib/slugs";
 import { trackAnalyticsEvent } from "@/lib/analytics";
 import { saveUploadedFile } from "@/lib/storage";
 import { normalizeVerticalConfig } from "@/lib/business-labels";
+import { checkNegocioSlugAvailable, syncRestaurantToNegocio } from "@/lib/negocios-sync";
 import {
   assertDailyMenuVisibleLimitTx,
   CONCURRENT_CATEGORY_CHANGE_ERR,
@@ -391,7 +392,12 @@ export async function registerUserAction(prevState: unknown, formData: FormData)
       });
     }
 
-    await prismaTenant.restaurant.create({
+    const slugCheck = await checkNegocioSlugAvailable(cleanSlug);
+    if (!slugCheck.available) {
+      return { error: slugCheck.error || "El identificador (slug) ya está en uso en negocios." };
+    }
+
+    const createdRestaurant = await prismaTenant.restaurant.create({
       data: {
         userId: user.id,
         name: restaurantName,
@@ -406,6 +412,20 @@ export async function registerUserAction(prevState: unknown, formData: FormData)
         customLabels: customLabelsInitial,
       },
     });
+
+    const syncRes = await syncRestaurantToNegocio(
+      {
+        id: createdRestaurant.id,
+        name: createdRestaurant.name,
+        slug: createdRestaurant.slug,
+        tablesConfig: createdRestaurant.tablesConfig,
+      },
+      { mode: "create" }
+    );
+    if (!syncRes.ok) {
+      await prismaTenant.restaurant.delete({ where: { id: createdRestaurant.id } }).catch(() => {});
+      return { error: syncRes.error || "No se pudo vincular el negocio en cocina." };
+    }
 
     const telefono =
       (formData.get("whatsapp") as string) ||
@@ -639,7 +659,10 @@ export async function updateRestaurantAction(restaurantId: string, formData: For
   const newSlug = slug.toLowerCase().trim();
 
   if (currentRestaurant && currentRestaurant.slug !== newSlug) {
-    await recordSlugChange(restaurantId, currentRestaurant.slug, newSlug);
+    const slugCheck = await checkNegocioSlugAvailable(newSlug, restaurantId);
+    if (!slugCheck.available) {
+      return { error: slugCheck.error || "El identificador (slug) ya está en uso por otro negocio." };
+    }
   }
 
   const customLabelsParam = formData.get("customLabels") as string || null;
@@ -713,9 +736,13 @@ export async function updateRestaurantAction(restaurantId: string, formData: For
   parsedCustomLabels.prepagoTakeout = prepagoTakeout;
   const finalCustomLabels = JSON.stringify(parsedCustomLabels);
 
-  await prisma.restaurant.update({
-    where: { id: restaurantId },
-    data: {
+  await ensureDbTables();
+  let updatedRestaurant;
+  try {
+    updatedRestaurant = await prisma.$transaction(async (tx) => {
+      const updated = await tx.restaurant.update({
+        where: { id: restaurantId },
+        data: {
       name,
       slug: newSlug,
       whatsapp: whatsappNumber,
@@ -781,8 +808,31 @@ export async function updateRestaurantAction(restaurantId: string, formData: For
       enableDelivery: enableDeliveryParam,
       enablePickup: enablePickupParam,
       customLabels: finalCustomLabels,
-    },
-  });
+        },
+      });
+
+      const syncRes = await syncRestaurantToNegocio(
+        {
+          id: updated.id,
+          name: updated.name,
+          slug: updated.slug,
+          tablesConfig: updated.tablesConfig,
+        },
+        { mode: "sync", tx }
+      );
+      if (!syncRes.ok) {
+        throw new Error(syncRes.error || "No se pudo sincronizar la identidad del negocio.");
+      }
+
+      return updated;
+    });
+  } catch (err: any) {
+    return { error: err?.message || "No se pudo sincronizar la identidad del negocio." };
+  }
+
+  if (currentRestaurant && currentRestaurant.slug !== updatedRestaurant.slug) {
+    await recordSlugChange(restaurantId, currentRestaurant.slug, updatedRestaurant.slug);
+  }
 
   revalidatePath("/admin");
   revalidatePath(`/${slug}`);
@@ -2586,7 +2636,12 @@ export async function superAdminCreateRestaurantAction(data: {
     defaultTrial.setDate(defaultTrial.getDate() + 30);
     const trialEndsAt = (data as any).trialEndsAt ? new Date((data as any).trialEndsAt) : defaultTrial;
 
-    await prismaTenant.restaurant.create({
+    const slugCheck = await checkNegocioSlugAvailable(cleanSlug);
+    if (!slugCheck.available) {
+      return { error: slugCheck.error || "El identificador (slug) ya está en uso en negocios." };
+    }
+
+    const createdRestaurant = await prismaTenant.restaurant.create({
       data: {
         userId: assignedUserId,
         name: data.restaurantName,
@@ -2606,6 +2661,20 @@ export async function superAdminCreateRestaurantAction(data: {
         customLabels,
       }
     });
+
+    const syncRes = await syncRestaurantToNegocio(
+      {
+        id: createdRestaurant.id,
+        name: createdRestaurant.name,
+        slug: createdRestaurant.slug,
+        tablesConfig: createdRestaurant.tablesConfig,
+      },
+      { mode: "create" }
+    );
+    if (!syncRes.ok) {
+      await prismaTenant.restaurant.delete({ where: { id: createdRestaurant.id } }).catch(() => {});
+      return { error: syncRes.error || "No se pudo vincular el negocio en cocina." };
+    }
 
     revalidatePath("/super-admin");
     return { success: true };
@@ -2683,8 +2752,10 @@ export async function superAdminUpdateRestaurantAction(
     if (existingSlug && existingSlug.id !== restaurantId) {
       return { error: "El identificador (slug) ya está en uso por otro restaurante." };
     }
-    // Registrar cambio de slug para redirección histórica automática
-    await recordSlugChange(restaurant.id, restaurant.slug, cleanSlug);
+    const slugCheck = await checkNegocioSlugAvailable(cleanSlug, restaurantId);
+    if (!slugCheck.available) {
+      return { error: slugCheck.error || "El identificador (slug) ya está en uso en negocios." };
+    }
   }
 
   let finalUserId = restaurant.userId;
@@ -2745,9 +2816,13 @@ export async function superAdminUpdateRestaurantAction(
     customLabelsUpdate = JSON.stringify(existingCustom);
   }
 
-  const updatedRestaurant = await prismaTenant.restaurant.update({
-    where: { id: restaurantId },
-    data: {
+  await ensureDbTables();
+  let updatedRestaurant;
+  try {
+    updatedRestaurant = await prismaTenant.$transaction(async (tx) => {
+      const updated = await tx.restaurant.update({
+        where: { id: restaurantId },
+        data: {
       userId: finalUserId,
       name: data.restaurantName,
       slug: cleanSlug,
@@ -2775,8 +2850,31 @@ export async function superAdminUpdateRestaurantAction(
       tiktok: data.tiktok || null,
       ubicameUrl: data.ubicameUrl?.trim() || "https://ubicame.info",
       reservationUrl: data.reservationUrl?.trim() || "https://reservaciones.ubicame.cc",
-    }
-  });
+        }
+      });
+
+      const syncRes = await syncRestaurantToNegocio(
+        {
+          id: updated.id,
+          name: updated.name,
+          slug: updated.slug,
+          tablesConfig: updated.tablesConfig,
+        },
+        { mode: "sync", tx }
+      );
+      if (!syncRes.ok) {
+        throw new Error(syncRes.error || "No se pudo sincronizar la identidad del negocio.");
+      }
+
+      return updated;
+    });
+  } catch (err: any) {
+    return { error: err?.message || "No se pudo sincronizar la identidad del negocio." };
+  }
+
+  if (cleanSlug !== restaurant.slug) {
+    await recordSlugChange(restaurant.id, restaurant.slug, updatedRestaurant.slug);
+  }
 
   revalidatePath("/super-admin");
   revalidatePath(`/${updatedRestaurant.slug}`);

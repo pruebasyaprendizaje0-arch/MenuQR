@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
+import { getUserSession, getSuperAdminSession } from "@/lib/auth";
 import { CocinaClient } from "@/app/cocina/components/CocinaClient";
 import Link from "next/link";
 import { ChefHat, AlertCircle, ArrowLeft, Store } from "lucide-react";
@@ -17,6 +18,7 @@ export default async function SlugCocinaPage({
     where: { slug },
     select: {
       id: true,
+      userId: true,
       name: true,
       slug: true,
       businessType: true,
@@ -74,13 +76,23 @@ export default async function SlugCocinaPage({
         : restaurant.customLabels;
     } catch {}
   }
-  const kitchenPinRequired = Boolean(customObj.kitchenPinRequired && customObj.kitchenPin);
+  const kitchenPinRequired = Boolean(
+    customObj.kitchenPinRequired && (customObj.kitchenPinHash || customObj.kitchenPin)
+  );
+
+  const isSuperAdmin = await getSuperAdminSession();
+  const userSession = await getUserSession();
+  const isOwner = Boolean(
+    userSession?.userId &&
+      (userSession.restaurantId === restaurant.id || restaurant.userId === userSession.userId)
+  );
 
   return (
     <CocinaClient
       initialSlug={restaurant.slug}
       negocioNombre={restaurant.name}
       kitchenPinRequired={kitchenPinRequired}
+      hasPrivateAccessSession={Boolean(isSuperAdmin || isOwner)}
     />
   );
 }

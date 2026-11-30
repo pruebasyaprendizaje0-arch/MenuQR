@@ -342,10 +342,17 @@ export function MesasClient({ initialSlug }: { initialSlug: string }) {
   useEffect(() => {
     if (!negocioInfo?.id) return;
 
+    let staffToken: string | undefined;
+    try {
+      staffToken = sessionStorage.getItem(`menuqr_staff_token_${negocioInfo.id}`) || undefined;
+    } catch {}
+
     const socket = io({
       path: "/api/socket",
+      addTrailingSlash: false,
       transports: ["polling", "websocket"],
       query: { negocio_id: negocioInfo.id },
+      ...(staffToken ? { auth: { token: staffToken } } : {}),
     });
 
     socketRef.current = socket;
