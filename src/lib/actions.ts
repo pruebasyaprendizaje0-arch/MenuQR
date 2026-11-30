@@ -3573,6 +3573,75 @@ export async function createOrderAction(data: {
       };
     }
 
+    const resolveExistingOrderRecovery = (
+      existing: any,
+      expectedTotal: number | undefined,
+      itemsToCheck: Array<{ dishName: string; price: number; quantity: number; notes?: string | null }>,
+      requireAllDishNames: boolean
+    ): any => {
+      if (existing.restaurantId !== data.restaurantId) {
+        return { error: "Acceso no autorizado al pedido especificado.", errorCode: "UNAUTHORIZED" as const };
+      }
+      if (existing.status === "CANCELLED") {
+        return {
+          error: "No se puede recuperar ni despachar un pedido que ha sido cancelado.",
+          errorCode: "ORDER_CANCELLED" as const,
+          orderNumber: existing.orderNumber || undefined,
+        };
+      }
+      const existingClaim = existing.claimHash;
+      if (!data.clientSecret || !computedClaimHash || !existingClaim || existingClaim !== computedClaimHash) {
+        return {
+          error: "Credencial de capacidad (clientSecret/claimHash) obligatoria y coincidente requerida para recuperar el pedido.",
+          errorCode: "AUTH_CONFLICT" as const,
+        };
+      }
+      if (typeof expectedTotal === "number" && Math.abs(existing.total - expectedTotal) > 0.02) {
+        return {
+          error: "Conflicto de idempotencia: el total no coincide con el pedido previamente creado.",
+          errorCode: "IDEMPOTENCY_CONFLICT" as const,
+        };
+      }
+      const existingMethod = (existing.paymentMethod || "").trim().toLowerCase();
+      if (existingMethod && existingMethod !== rawMethod) {
+        return {
+          error: `Conflicto de idempotencia: el pedido ya está registrado con método de pago "${existing.paymentMethod}" y no coincide con "${rawMethod}".`,
+          errorCode: "IDEMPOTENCY_CONFLICT" as const,
+        };
+      }
+      if (!requireAllDishNames || itemsToCheck.every((it) => Boolean(it.dishName))) {
+        if (!areOrderItemsCanonicallyIdentical(itemsToCheck, existing.items)) {
+          return {
+            error: "Conflicto de idempotencia: los productos, cantidades o notas cambiaron para la misma clave de pedido.",
+            errorCode: "IDEMPOTENCY_CONFLICT" as const,
+          };
+        }
+      }
+      const dispatchToken = signKdsDispatchToken({
+        orderId: existing.id,
+        restaurantId: existing.restaurantId,
+        total: existing.total,
+        orderNumber: existing.orderNumber || 1,
+        purpose: "kds_dispatch",
+      });
+      return {
+        success: true as const,
+        orderId: existing.id,
+        orderNumber: existing.orderNumber || 1,
+        dispatchToken,
+        isRetry: true as const,
+        subtotal: existing.subtotal,
+        discountAmount: existing.discountAmount,
+        seasonRateAmount: existing.seasonRateAmount,
+        seasonRateName: existing.seasonRateName,
+        iva: existing.iva,
+        serviceCharge: existing.serviceCharge,
+        deliveryCost: existing.deliveryCost,
+        tip: existing.tip,
+        total: existing.total,
+      };
+    };
+
     // COMPROBACIÓN TEMPRANA DE IDEMPOTENCIA / RECUPERACIÓN:
     // Si viene un orderId de una compra incierta y ya existe en la base de datos,
     // debemos recuperarlo antes de fallar por stock agotado (que fue consumido por esta misma orden)
@@ -3583,31 +3652,6 @@ export async function createOrderAction(data: {
         include: { items: true },
       });
       if (existingEarly) {
-        if (existingEarly.restaurantId !== data.restaurantId) {
-          return { error: "Acceso no autorizado al pedido especificado.", errorCode: "UNAUTHORIZED" };
-        }
-        if (existingEarly.status === "CANCELLED") {
-          return {
-            error: "No se puede recuperar ni despachar un pedido que ha sido cancelado.",
-            errorCode: "ORDER_CANCELLED",
-            orderNumber: existingEarly.orderNumber || undefined,
-          };
-        }
-        const existingClaim = existingEarly.claimHash;
-        if (!data.clientSecret || !computedClaimHash || !existingClaim || existingClaim !== computedClaimHash) {
-          return {
-            error: "Credencial de capacidad (clientSecret/claimHash) obligatoria y coincidente requerida para recuperar el pedido.",
-            errorCode: "AUTH_CONFLICT",
-          };
-        }
-        // Si el cliente envió el total, verificar coincidencia con tolerancia de redondeo
-        if (typeof data.total === "number" && Math.abs(existingEarly.total - data.total) > 0.02) {
-          return {
-            error: "Conflicto de idempotencia: el total no coincide con el pedido previamente creado.",
-            errorCode: "IDEMPOTENCY_CONFLICT",
-          };
-        }
-        // Si los ítems en la petición traen dishName, comparar canónicamente
         const candidateItems = data.items.map((it) => {
           let price = typeof it.price === "number" ? it.price : 0;
           const modifierDetails: string[] = [];
@@ -3634,39 +3678,7 @@ export async function createOrderAction(data: {
             notes: modifierDetails.length > 0 ? modifierDetails.join(" · ") : (it.notes || null),
           };
         });
-
-        if (candidateItems.every((it) => Boolean(it.dishName))) {
-          if (!areOrderItemsCanonicallyIdentical(candidateItems, existingEarly.items)) {
-            return {
-              error: "Conflicto de idempotencia: los productos, cantidades o notas cambiaron para la misma clave de pedido.",
-              errorCode: "IDEMPOTENCY_CONFLICT",
-            };
-          }
-        }
-
-        const dispatchToken = signKdsDispatchToken({
-          orderId: existingEarly.id,
-          restaurantId: existingEarly.restaurantId,
-          total: existingEarly.total,
-          orderNumber: existingEarly.orderNumber || 1,
-          purpose: "kds_dispatch",
-        });
-        return {
-          success: true,
-          orderId: existingEarly.id,
-          orderNumber: existingEarly.orderNumber || 1,
-          dispatchToken,
-          isRetry: true,
-          subtotal: existingEarly.subtotal,
-          discountAmount: existingEarly.discountAmount,
-          seasonRateAmount: existingEarly.seasonRateAmount,
-          seasonRateName: existingEarly.seasonRateName,
-          iva: existingEarly.iva,
-          serviceCharge: existingEarly.serviceCharge,
-          deliveryCost: existingEarly.deliveryCost,
-          tip: existingEarly.tip,
-          total: existingEarly.total,
-        };
+        return resolveExistingOrderRecovery(existingEarly, data.total, candidateItems, true);
       }
     }
 
@@ -3941,7 +3953,19 @@ export async function createOrderAction(data: {
 
     // Save order within transaction (PASO 23)
     const updatedDishesForSocket: any[] = [];
-    const order = await prisma.$transaction(async (tx) => {
+    const orderOutcome = await prisma.$transaction(async (tx) => {
+      if (data.orderId && typeof data.orderId === "string") {
+        const existingInTx = await tx.order.findUnique({
+          where: { id: data.orderId },
+          include: { items: true },
+        });
+        if (existingInTx) {
+          return {
+            resolved: resolveExistingOrderRecovery(existingInTx, finalTotal, verifiedOrderItems, false),
+          };
+        }
+      }
+
       const rest = await tx.restaurant.findUnique({
         where: { id: data.restaurantId },
         select: { testMode: true, customLabels: true },
@@ -3964,7 +3988,12 @@ export async function createOrderAction(data: {
       if (exigePrepago) {
         const isAdvanceMethod = rawMethod === "deuna" || rawMethod === "payphone" || rawMethod === "qr" || rawMethod === "transferencia" || rawMethod === "transfer" || rawMethod === "tarjeta" || rawMethod === "card";
         if (!isAdvanceMethod) {
-          throw new Error("Este restaurante exige pago anticipado para esta modalidad. Debe seleccionar un método de pago válido (Deuna, Payphone o Transferencia).");
+          return {
+            aborted: {
+              error: "Este restaurante exige pago anticipado para esta modalidad. Debe seleccionar un método de pago válido (Deuna, Payphone o Transferencia).",
+              errorCode: "PREPAGO_REQUERIDO" as const,
+            },
+          };
         }
       }
 
@@ -4201,8 +4230,16 @@ export async function createOrderAction(data: {
         }
       }
 
-      return newOrder;
+      return { created: newOrder };
     });
+
+    if ("resolved" in orderOutcome && orderOutcome.resolved) {
+      return orderOutcome.resolved;
+    }
+    if ("aborted" in orderOutcome && orderOutcome.aborted) {
+      return { error: orderOutcome.aborted.error, errorCode: orderOutcome.aborted.errorCode };
+    }
+    const order = orderOutcome.created!;
 
     try {
       revalidatePath(`/admin`);
@@ -4294,6 +4331,7 @@ export async function createOrderAction(data: {
           include: { items: true },
         });
         if (existing) {
+          const rawMethodForRace = (data.paymentMethod || "").trim().toLowerCase();
           if (existing.restaurantId !== data.restaurantId) {
             return { error: "Acceso no autorizado al pedido especificado.", errorCode: "UNAUTHORIZED" };
           }
@@ -4306,6 +4344,13 @@ export async function createOrderAction(data: {
           const existingClaim = existing.claimHash;
           if (!data.clientSecret || !computedClaimHash || !existingClaim || existingClaim !== computedClaimHash) {
             return { error: "Credencial de capacidad (clientSecret/claimHash) obligatoria y coincidente requerida para recuperar el pedido.", errorCode: "AUTH_CONFLICT" };
+          }
+          const existingMethodRace = (existing.paymentMethod || "").trim().toLowerCase();
+          if (existingMethodRace && rawMethodForRace && existingMethodRace !== rawMethodForRace) {
+            return {
+              error: `Conflicto de concurrencia: el pedido ya está registrado con método de pago "${existing.paymentMethod}" y no coincide con "${rawMethodForRace}".`,
+              errorCode: "IDEMPOTENCY_CONFLICT",
+            };
           }
           if (Math.abs(existing.total - finalTotal) > 0.02) {
             return { error: "Conflicto de concurrencia: el total no coincide.", errorCode: "IDEMPOTENCY_CONFLICT" };

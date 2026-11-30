@@ -17,6 +17,7 @@ import { isRestaurantOpen, parseWeeklySchedule, WeeklySchedule } from "@/lib/sch
 import { parseDishImages, getPrimaryDishImage } from "@/lib/dish-images";
 import { BusinessCompactFooter } from "@/components/footer/BusinessCompactFooter";
 import { syncTableOrderToPass } from "@/lib/ubicame-pass";
+import { buildPricingSnapshot, calculateV4OrderTotals } from "@/lib/order-pricing";
 import { 
   Utensils, 
   ShoppingCart, 
@@ -402,6 +403,13 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
 
   const [selectedTable, setSelectedTable] = useState<string>("");
 
+  const effectiveModality: "domicilio" | "llevar" | "mesa" =
+    selectedTable === "Domicilio"
+      ? "domicilio"
+      : !selectedTable || selectedTable === "Llevar"
+      ? "llevar"
+      : "mesa";
+
   const isPrepagoRequired = useMemo(() => {
     let customLabelsObj: any = {};
     try {
@@ -410,20 +418,38 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
         : ((restaurant as any).customLabels || {});
     } catch {}
 
-    if (selectedTable === "Domicilio") {
+    if (effectiveModality === "domicilio") {
       return Boolean(customLabelsObj.prepagoDelivery);
     }
-    if (selectedTable === "Llevar") {
+    if (effectiveModality === "llevar") {
       return Boolean(customLabelsObj.prepagoTakeout);
     }
     return false;
-  }, [selectedTable, restaurant]);
+  }, [effectiveModality, restaurant]);
+
+  const hasDeunaOrBankMethod = Boolean(
+    restaurant.paymentQrUrl ||
+    (restaurant as any).deunaPhone ||
+    (restaurant.bankName && restaurant.bankAccountNumber)
+  );
+  const hasPayphoneMethod = Boolean(
+    (restaurant as any).payphoneUrl ||
+    (restaurant as any).payphonePhone ||
+    (restaurant as any).payphoneQrUrl
+  );
+  const hasAnyPrepagoMethod = hasDeunaOrBankMethod || hasPayphoneMethod;
+  const isPrepagoBlockedNoMethods = isPrepagoRequired && !hasAnyPrepagoMethod;
 
   useEffect(() => {
-    if (isPrepagoRequired && paymentMethod === "cash") {
-      setPaymentMethod("deuna");
+    if (!isPrepagoRequired) return;
+    if (paymentMethod === "cash") {
+      if (hasDeunaOrBankMethod) {
+        setPaymentMethod("deuna");
+      } else if (hasPayphoneMethod) {
+        setPaymentMethod("payphone");
+      }
     }
-  }, [isPrepagoRequired, paymentMethod]);
+  }, [isPrepagoRequired, paymentMethod, hasDeunaOrBankMethod, hasPayphoneMethod]);
   const [suggestedAspect, setSuggestedAspect] = useState<"1:1" | "9:16">(
     bLabels.suggestedAspectRatio || bLabels.imageAspectRatio || "1:1"
   );
@@ -467,6 +493,8 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
   const [isRestoringAttempt, setIsRestoringAttempt] = useState(true);
   const [isCheckingPreviousOrder, setIsCheckingPreviousOrder] = useState(false);
   const [checkoutBlockedMessage, setCheckoutBlockedMessage] = useState<string | null>(null);
+  const [checkoutRejectionMessage, setCheckoutRejectionMessage] = useState<string | null>(null);
+  const [isPrepagoCorrectionMode, setIsPrepagoCorrectionMode] = useState(false);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
 
@@ -543,6 +571,8 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
         }
         pendingAttemptRef.current = null;
         activeCheckoutKeysRef.current = null;
+        setIsPrepagoCorrectionMode(false);
+        setCheckoutRejectionMessage(null);
         setCart([]);
         setOrderSuccessInfo({ orderNumber: recoveryResult.orderNumber || 1 });
         setIsCheckingPreviousOrder(false);
@@ -553,7 +583,24 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
       }
 
       if (resolution.type === "BLOCKED_NEEDS_RESOLUTION") {
+        setIsPrepagoCorrectionMode(false);
         setCheckoutBlockedMessage(resolution.userMessage);
+        setIsCheckingPreviousOrder(false);
+        setIsSubmittingOrder(false);
+        isSubmittingOrderRef.current = false;
+        setIsRestoringAttempt(false);
+        return;
+      }
+
+      if (resolution.type === "PREPAGO_CORRECTION_REQUIRED") {
+        // Conserva el mismo orderId, clientSecret, carrito y datos originales; solo habilita corregir el método de pago
+        setIsPrepagoCorrectionMode(true);
+        setCheckoutRejectionMessage(resolution.userMessage);
+        if (hasDeunaOrBankMethod) {
+          setPaymentMethod("deuna");
+        } else if (hasPayphoneMethod) {
+          setPaymentMethod("payphone");
+        }
         setIsCheckingPreviousOrder(false);
         setIsSubmittingOrder(false);
         isSubmittingOrderRef.current = false;
@@ -567,7 +614,23 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
         }
         pendingAttemptRef.current = null;
         activeCheckoutKeysRef.current = null;
+        setIsPrepagoCorrectionMode(false);
         alert(resolution.userMessage);
+        setIsCheckingPreviousOrder(false);
+        setIsSubmittingOrder(false);
+        isSubmittingOrderRef.current = false;
+        setIsRestoringAttempt(false);
+        return;
+      }
+
+      if (resolution.type === "DEFINITIVE_REJECTION") {
+        if (typeof window !== "undefined" && window.sessionStorage) {
+          clearPendingAttemptFromStorage(window.sessionStorage, restaurant.slug || restaurant.id);
+        }
+        pendingAttemptRef.current = null;
+        activeCheckoutKeysRef.current = null;
+        setIsPrepagoCorrectionMode(false);
+        setCheckoutRejectionMessage(resolution.userMessage);
         setIsCheckingPreviousOrder(false);
         setIsSubmittingOrder(false);
         isSubmittingOrderRef.current = false;
@@ -1529,40 +1592,72 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
       alert(checkoutBlockedMessage);
       return;
     }
+    if (isPrepagoBlockedNoMethods) {
+      const msg = "Este establecimiento exige pago anticipado para esta modalidad, pero no tiene métodos de prepago configurados.";
+      setCheckoutRejectionMessage(msg);
+      alert(`⛔ ${msg}`);
+      return;
+    }
+    if (isPrepagoRequired && selectedMethod === "cash") {
+      const msg = "Este establecimiento exige pago anticipado para esta modalidad. Selecciona Deuna o Payphone.";
+      setCheckoutRejectionMessage(msg);
+      alert(`⏳ ${msg}`);
+      return;
+    }
     if (cart.length === 0 && !pendingAttemptRef.current) return;
 
+    setCheckoutRejectionMessage(null);
     isSubmittingOrderRef.current = true;
     setIsSubmittingOrder(true);
 
-    const isTableOrder = Boolean(selectedTable && selectedTable !== "" && selectedTable !== "Llevar" && selectedTable !== "Domicilio");
-    const isDeliveryOrder = selectedTable === "Domicilio";
-    
-    const ivaPercent = restaurant.ivaPercent || 0;
-    const servicePercent = restaurant.servicePercent || 0;
+    const isTableOrder = effectiveModality === "mesa";
+    const isDeliveryOrder = effectiveModality === "domicilio";
     const ivaIncluded = restaurant.ivaOnTable ?? false;
     const serviceIncluded = restaurant.serviceOnTable ?? false;
 
     const roundMoney = (val: number) => Math.round((val + Number.EPSILON) * 100) / 100;
-
-    const subtotal = roundMoney(cartTotal);
-    const couponDiscount = appliedCoupon ? roundMoney(appliedCoupon.discountAmount) : 0;
-    const subtotalAfterCoupon = Math.max(0, roundMoney(subtotal - couponDiscount));
+    const subtotalRaw = cartTotal;
+    const couponDiscountRaw = appliedCoupon ? appliedCoupon.discountAmount : 0;
+    const subtotalAfterCouponRaw = Math.max(0, subtotalRaw - couponDiscountRaw);
 
     const targetDate = reservationDate || new Date().toISOString().split("T")[0];
     const activeRate = (restaurant.seasonRates || []).find(
       (r) => r.isActive && targetDate >= r.startDate && targetDate <= r.endDate
     );
 
-    const seasonBonusAmount = activeRate 
-      ? roundMoney((subtotalAfterCoupon * (activeRate.percentageBonus / 100)) + activeRate.fixedBonus) 
+    const seasonBonusRaw = activeRate
+      ? (subtotalAfterCouponRaw * (activeRate.percentageBonus / 100)) + activeRate.fixedBonus
       : 0;
+    const tipRaw = roundMoney(subtotalAfterCouponRaw * (tipPercentage / 100));
+    const deliveryRaw = isDeliveryOrder ? (selectedKmRate ? selectedKmRate.price : restaurant.deliveryCost) : 0;
 
-    const iva = (ivaPercent > 0 && !ivaIncluded) ? roundMoney((subtotalAfterCoupon + seasonBonusAmount) * (ivaPercent / 100)) : 0;
-    // Normativa Ecuador: El 10% de Servicio aplica ÚNICAMENTE en salón / mesa. En Para Llevar y Delivery es estrictamente $0.00.
-    const serviceCharge = (isTableOrder && servicePercent > 0 && !serviceIncluded) ? roundMoney((subtotalAfterCoupon + seasonBonusAmount) * (servicePercent / 100)) : 0;
-    const tip = roundMoney(subtotalAfterCoupon * (tipPercentage / 100));
-    const deliveryCost = isDeliveryOrder ? (selectedKmRate ? roundMoney(selectedKmRate.price) : roundMoney(restaurant.deliveryCost)) : 0;
-    const total = roundMoney(subtotalAfterCoupon + seasonBonusAmount + iva + serviceCharge + tip + deliveryCost);
+    const v4Totals = calculateV4OrderTotals({
+      itemsSubtotal: subtotalRaw,
+      isTable: isTableOrder,
+      snapshot: buildPricingSnapshot(
+        {
+          ivaPercent: restaurant.ivaPercent ?? 15,
+          servicePercent: restaurant.servicePercent ?? 10,
+          ivaOnTable: restaurant.ivaOnTable ?? false,
+          serviceOnTable: restaurant.serviceOnTable ?? false,
+        },
+        isTableOrder
+      ),
+      hasActiveItems: cart.length > 0,
+      discountAmount: couponDiscountRaw,
+      seasonRateAmount: seasonBonusRaw,
+      deliveryCost: deliveryRaw,
+      tip: tipRaw,
+    });
+
+    const subtotal = v4Totals.subtotal;
+    const couponDiscount = v4Totals.discountAmount;
+    const seasonBonusAmount = v4Totals.seasonRateAmount;
+    const iva = v4Totals.iva;
+    const serviceCharge = v4Totals.serviceCharge;
+    const tip = v4Totals.tip;
+    const deliveryCost = v4Totals.deliveryCost;
+    const total = v4Totals.total;
 
     // Check schedule & blocked dates
     const scheduleCheck = isRestaurantOpen(restaurant, isDeliveryOrder ? "delivery" : "local");
@@ -1745,10 +1840,32 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
     let effectiveIsTableOrder = isTableOrder;
 
     // COMPROBACIÓN DE COMPRA INCIERTA:
-    // Si hay un intento previo no resuelto (respuesta perdida o error de red),
-    // recuperamos PRIMERO ese intento con su contenido original snapshot, impidiendo crear una segunda compra.
+    // Si hay un intento previo no resuelto (respuesta perdida, error de red o corrección de método tras PREPAGO_REQUERIDO),
+    // recuperamos PRIMERO ese intento con su mismo orderId, clientSecret y snapshot original, impidiendo crear una segunda compra.
     const pendingAttempt = pendingAttemptRef.current;
     if (pendingAttempt) {
+      if (isPrepagoCorrectionMode) {
+        if (normalizedMethod === "efectivo") {
+          setIsSubmittingOrder(false);
+          isSubmittingOrderRef.current = false;
+          setCheckoutRejectionMessage("Selecciona Deuna o Payphone para reintentar el mismo pedido.");
+          return;
+        }
+        const correctedAttempt: PendingCheckoutAttempt = {
+          ...pendingAttempt,
+          actionPayload: {
+            ...pendingAttempt.actionPayload,
+            paymentMethod: normalizedMethod,
+            paymentDetails: paymentDetailsStr,
+          },
+        };
+        pendingAttemptRef.current = correctedAttempt;
+        if (typeof window !== "undefined" && window.sessionStorage) {
+          savePendingAttemptToStorage(window.sessionStorage, businessStorageKey, correctedAttempt);
+        }
+        await runPendingAttemptRecovery(correctedAttempt);
+        return;
+      }
       await runPendingAttemptRecovery(pendingAttempt);
       return;
     }
@@ -1857,7 +1974,23 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
       if (resolution.type === "BLOCKED_NEEDS_RESOLUTION") {
         isSubmittingOrderRef.current = false;
         setIsSubmittingOrder(false);
+        setIsPrepagoCorrectionMode(false);
         setCheckoutBlockedMessage(resolution.userMessage);
+        alert(resolution.userMessage);
+        return;
+      }
+      if (resolution.type === "PREPAGO_CORRECTION_REQUIRED") {
+        // Conserva pendingAttemptRef, activeCheckoutKeysRef y sessionStorage (mismo orderId + clientSecret).
+        // Solo permite corregir el método de pago para reintentar ese mismo intento.
+        isSubmittingOrderRef.current = false;
+        setIsSubmittingOrder(false);
+        setIsPrepagoCorrectionMode(true);
+        setCheckoutRejectionMessage(resolution.userMessage);
+        if (hasDeunaOrBankMethod) {
+          setPaymentMethod("deuna");
+        } else if (hasPayphoneMethod) {
+          setPaymentMethod("payphone");
+        }
         alert(resolution.userMessage);
         return;
       }
@@ -1885,6 +2018,8 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
           clearPendingAttemptFromStorage(window.sessionStorage, businessStorageKey);
         }
         pendingAttemptRef.current = null;
+        activeCheckoutKeysRef.current = null;
+        setCheckoutRejectionMessage(resolution.userMessage);
         alert(resolution.userMessage);
         await refreshLiveStock(true);
         return;
@@ -4317,15 +4452,41 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
 
             {/* Payment Method Options (Efectivo, Deuna, Payphone) */}
             {(() => {
-              const checkoutSubtotal = cartTotal;
-              const checkoutCouponDiscount = appliedCoupon ? appliedCoupon.discountAmount : 0;
-              const checkoutSubtotalAfterCoupon = Math.max(0, checkoutSubtotal - checkoutCouponDiscount);
-              const checkoutIsTable = Boolean(selectedTable && selectedTable !== "" && selectedTable !== "Llevar" && selectedTable !== "Domicilio");
-              const checkoutIva = (restaurant.ivaPercent > 0 && !restaurant.ivaOnTable) ? (checkoutSubtotalAfterCoupon * (restaurant.ivaPercent / 100)) : 0;
-              const checkoutService = (checkoutIsTable && restaurant.servicePercent > 0 && !restaurant.serviceOnTable) ? (checkoutSubtotalAfterCoupon * (restaurant.servicePercent / 100)) : 0;
-              const checkoutTip = checkoutSubtotalAfterCoupon * (tipPercentage / 100);
-              const checkoutDelivery = selectedTable === "Domicilio" ? (selectedKmRate ? selectedKmRate.price : restaurant.deliveryCost) : 0;
-              const currentTotal = checkoutSubtotalAfterCoupon + checkoutIva + checkoutService + checkoutTip + checkoutDelivery;
+              const roundMoney = (val: number) => Math.round((val + Number.EPSILON) * 100) / 100;
+              const checkoutSubtotalRaw = cartTotal;
+              const checkoutCouponRaw = appliedCoupon ? appliedCoupon.discountAmount : 0;
+              const checkoutSubtotalAfterCouponRaw = Math.max(0, checkoutSubtotalRaw - checkoutCouponRaw);
+              const checkoutIsTable = effectiveModality === "mesa";
+              const targetDate = reservationDate || new Date().toISOString().split("T")[0];
+              const activeRate = (restaurant.seasonRates || []).find(
+                (r) => r.isActive && targetDate >= r.startDate && targetDate <= r.endDate
+              );
+              const checkoutSeasonBonus = activeRate
+                ? (checkoutSubtotalAfterCouponRaw * (activeRate.percentageBonus / 100)) + activeRate.fixedBonus
+                : 0;
+              const checkoutTip = roundMoney(checkoutSubtotalAfterCouponRaw * (tipPercentage / 100));
+              const checkoutDelivery = effectiveModality === "domicilio"
+                ? (selectedKmRate ? selectedKmRate.price : restaurant.deliveryCost)
+                : 0;
+              const v4PaymentTotals = calculateV4OrderTotals({
+                itemsSubtotal: checkoutSubtotalRaw,
+                isTable: checkoutIsTable,
+                snapshot: buildPricingSnapshot(
+                  {
+                    ivaPercent: restaurant.ivaPercent ?? 15,
+                    servicePercent: restaurant.servicePercent ?? 10,
+                    ivaOnTable: restaurant.ivaOnTable ?? false,
+                    serviceOnTable: restaurant.serviceOnTable ?? false,
+                  },
+                  checkoutIsTable
+                ),
+                hasActiveItems: cart.length > 0,
+                discountAmount: checkoutCouponRaw,
+                seasonRateAmount: checkoutSeasonBonus,
+                deliveryCost: checkoutDelivery,
+                tip: checkoutTip,
+              });
+              const currentTotal = v4PaymentTotals.total;
 
               return (
                 <div className="space-y-4">
@@ -4336,6 +4497,18 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
                         <p className="font-extrabold text-amber-300">Pago Anticipado Requerido</p>
                         <p className="text-[11px] text-slate-300 mt-0.5 leading-snug">
                           Este establecimiento requiere prepago para confirmar tu orden antes de iniciar su preparación. Selecciona un método de pago digital y realiza la transferencia o cobro directo.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {isPrepagoBlockedNoMethods && (
+                    <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-2xl flex items-start gap-2.5 text-xs text-red-200">
+                      <span className="text-base leading-none">⛔</span>
+                      <div>
+                        <p className="font-extrabold text-red-300">Sin métodos de prepago disponibles</p>
+                        <p className="text-[11px] text-red-200/80 mt-0.5 leading-snug">
+                          Esta modalidad exige pago anticipado, pero el establecimiento no tiene configurado Deuna, Payphone ni cuenta bancaria. No es posible enviar el pedido ni pagar en efectivo como alternativa.
                         </p>
                       </div>
                     </div>
@@ -4374,7 +4547,7 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
 
                     <button
                       type="button"
-                      onClick={() => setPaymentMethod("deuna")}
+                      onClick={() => { setPaymentMethod("deuna"); setCheckoutRejectionMessage(null); }}
                       className={`p-3 rounded-2xl border text-left flex flex-col justify-between h-24 transition-all duration-200 cursor-pointer ${
                         paymentMethod === "deuna" || paymentMethod === "qr"
                           ? "border-teal-400 bg-teal-500/20 text-white shadow-lg shadow-teal-500/10 ring-1 ring-teal-400"
@@ -4392,7 +4565,7 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
 
                     <button
                       type="button"
-                      onClick={() => setPaymentMethod("payphone")}
+                      onClick={() => { setPaymentMethod("payphone"); setCheckoutRejectionMessage(null); }}
                       className={`p-3 rounded-2xl border text-left flex flex-col justify-between h-24 transition-all duration-200 cursor-pointer ${
                         paymentMethod === "payphone"
                           ? "border-orange-400 bg-orange-500/20 text-white shadow-lg shadow-orange-500/10 ring-1 ring-orange-400"
@@ -4410,7 +4583,7 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
                   </div>
 
                   {/* Detalle Efectivo con selector de cambio */}
-                  {paymentMethod === "cash" && (
+                  {paymentMethod === "cash" && !isPrepagoRequired && (
                     <div className="bg-slate-950/80 border border-slate-800 p-4 rounded-2xl space-y-3 text-xs">
                       <div className="flex items-center justify-between">
                         <span className="text-[10px] uppercase font-extrabold tracking-wider text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
@@ -5125,34 +5298,58 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
 
             {/* Invoice Breakdown */}
             {(() => {
-              const isTableOrder = isTableOrderingEnabled && selectedTable !== "" && selectedTable !== "Domicilio" && selectedTable !== "Llevar";
-              const isDelivery = selectedTable === "Domicilio";
+              const isTableOrder = isTableOrderingEnabled && effectiveModality === "mesa";
+              const isDelivery = effectiveModality === "domicilio";
               
-              const ivaPercent = restaurant.ivaPercent || 0;
-              const servicePercent = restaurant.servicePercent || 0;
+              const ivaPercent = restaurant.ivaPercent ?? 15;
+              const servicePercent = restaurant.servicePercent ?? 10;
               const ivaIncluded = restaurant.ivaOnTable ?? false;
               const serviceIncluded = restaurant.serviceOnTable ?? false;
 
               const roundMoney = (val: number) => Math.round((val + Number.EPSILON) * 100) / 100;
 
-              const subtotal = roundMoney(cartTotal);
-              const couponDiscount = appliedCoupon ? roundMoney(appliedCoupon.discountAmount) : 0;
-              const subtotalAfterCoupon = Math.max(0, roundMoney(subtotal - couponDiscount));
+              const subtotalRaw = cartTotal;
+              const couponDiscountRaw = appliedCoupon ? appliedCoupon.discountAmount : 0;
+              const subtotalAfterCouponRaw = Math.max(0, subtotalRaw - couponDiscountRaw);
 
               const targetDate = reservationDate || new Date().toISOString().split("T")[0];
               const activeRate = (restaurant.seasonRates || []).find(
                 (r) => r.isActive && targetDate >= r.startDate && targetDate <= r.endDate
               );
 
-              const seasonBonusAmount = activeRate 
-                ? roundMoney((subtotalAfterCoupon * (activeRate.percentageBonus / 100)) + activeRate.fixedBonus) 
+              const seasonBonusRaw = activeRate 
+                ? (subtotalAfterCouponRaw * (activeRate.percentageBonus / 100)) + activeRate.fixedBonus 
                 : 0;
+              const tipRaw = roundMoney(subtotalAfterCouponRaw * (tipPercentage / 100));
+              const deliveryRaw = isDelivery ? (selectedKmRate ? selectedKmRate.price : restaurant.deliveryCost) : 0;
 
-              const iva = (ivaPercent > 0 && !ivaIncluded) ? roundMoney((subtotalAfterCoupon + seasonBonusAmount) * (ivaPercent / 100)) : 0;
-              const serviceCharge = (isTableOrder && servicePercent > 0 && !serviceIncluded) ? roundMoney((subtotalAfterCoupon + seasonBonusAmount) * (servicePercent / 100)) : 0;
-              const tip = roundMoney(subtotalAfterCoupon * (tipPercentage / 100));
-              const deliveryCost = isDelivery ? (selectedKmRate ? roundMoney(selectedKmRate.price) : roundMoney(restaurant.deliveryCost)) : 0;
-              const total = roundMoney(subtotalAfterCoupon + seasonBonusAmount + iva + serviceCharge + tip + deliveryCost);
+              const v4Summary = calculateV4OrderTotals({
+                itemsSubtotal: subtotalRaw,
+                isTable: isTableOrder,
+                snapshot: buildPricingSnapshot(
+                  {
+                    ivaPercent,
+                    servicePercent,
+                    ivaOnTable: ivaIncluded,
+                    serviceOnTable: serviceIncluded,
+                  },
+                  isTableOrder
+                ),
+                hasActiveItems: cart.length > 0,
+                discountAmount: couponDiscountRaw,
+                seasonRateAmount: seasonBonusRaw,
+                deliveryCost: deliveryRaw,
+                tip: tipRaw,
+              });
+
+              const subtotal = v4Summary.subtotal;
+              const couponDiscount = v4Summary.discountAmount;
+              const seasonBonusAmount = v4Summary.seasonRateAmount;
+              const iva = v4Summary.iva;
+              const serviceCharge = v4Summary.serviceCharge;
+              const tip = v4Summary.tip;
+              const deliveryCost = v4Summary.deliveryCost;
+              const total = v4Summary.total;
 
               return (
                 <div className="bg-slate-950/60 border border-slate-850 p-4 rounded-2xl space-y-2.5 text-xs" style={{ fontFamily: 'var(--font-outfit)' }}>
@@ -5223,7 +5420,11 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
 
             {pendingAttemptRef.current && !checkoutBlockedMessage && (
               <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-amber-500 text-xs mb-3 flex items-center gap-2">
-                <span>⏳ Hay una compra previa en verificación. Al confirmar, se comprobará el pedido anterior con sus datos originales para evitar cobros duplicados.</span>
+                <span>
+                  {isPrepagoCorrectionMode
+                    ? "💳 Se conserva tu mismo pedido e identificador original. Corrige únicamente el método de pago (Deuna o Payphone) y reintenta sin duplicar compras."
+                    : "⏳ Hay una compra previa en verificación. Al confirmar, se comprobará el pedido anterior con sus datos originales para evitar cobros duplicados."}
+                </span>
               </div>
             )}
             {checkoutBlockedMessage && (
@@ -5231,13 +5432,18 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
                 <span>{checkoutBlockedMessage}</span>
               </div>
             )}
+            {checkoutRejectionMessage && !checkoutBlockedMessage && (
+              <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs mb-3 flex items-center gap-2">
+                <span>⛔ {checkoutRejectionMessage}</span>
+              </div>
+            )}
 
             {/* Confirm button */}
             <button
               onClick={() => handleSendOrder(paymentMethod)}
-              disabled={isSubmittingOrder || isCheckingPreviousOrder || isRestoringAttempt || Boolean(checkoutBlockedMessage)}
+              disabled={isSubmittingOrder || isCheckingPreviousOrder || isRestoringAttempt || Boolean(checkoutBlockedMessage) || isPrepagoBlockedNoMethods}
               className={`w-full flex items-center justify-center gap-2 py-4 rounded-xl text-xs font-black uppercase text-white shadow-lg transition-transform active:scale-95 duration-200 ${
-                isSubmittingOrder || isCheckingPreviousOrder || isRestoringAttempt || Boolean(checkoutBlockedMessage)
+                isSubmittingOrder || isCheckingPreviousOrder || isRestoringAttempt || Boolean(checkoutBlockedMessage) || isPrepagoBlockedNoMethods
                   ? "opacity-75 cursor-not-allowed"
                   : ""
               }`}
@@ -5252,6 +5458,8 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
                 ? "⏳ Comprobando pedido anterior..."
                 : isSubmittingOrder
                 ? "Enviando pedido..."
+                : isPrepagoCorrectionMode && pendingAttemptRef.current
+                ? "💳 Reintentar Mismo Pedido con Método Corregido"
                 : pendingAttemptRef.current
                 ? "🔄 Reintentar Comprobación de Pedido Anterior"
                 : openTableSession && Boolean(selectedTable && selectedTable !== "" && selectedTable !== "Llevar" && selectedTable !== "Domicilio")

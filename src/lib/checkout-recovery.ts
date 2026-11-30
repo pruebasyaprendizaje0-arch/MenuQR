@@ -23,6 +23,7 @@ export type CheckoutErrorCode =
   | "AUTH_CONFLICT"
   | "IDEMPOTENCY_CONFLICT"
   | "ORDER_CANCELLED"
+  | "PREPAGO_REQUERIDO"
   | "INVALID_INPUT"
   | "UNAUTHORIZED"
   | "TRANSITIONAL_ERROR";
@@ -49,6 +50,7 @@ export interface ActionResultLike {
 export type CheckoutResolutionType =
   | "RETRY_SAME_ATTEMPT"        // Error transitorio / red: conserva snapshot y reintenta
   | "BLOCKED_NEEDS_RESOLUTION"  // Conflicto de contenido, auth o INVALID_INPUT incierto: NO crea segundo pedido
+  | "PREPAGO_CORRECTION_REQUIRED" // Rechazo de prepago: conserva mismo orderId/clientSecret y permite corregir solo método de pago
   | "ORDER_WAS_CANCELLED"       // Pedido cancelado en restaurante: notifica claramente que existió y se canceló
   | "DEFINITIVE_REJECTION"      // Rechazo seguro y definitivo confirmado por el servidor
   | "RESOLVED_SUCCESS";         // Orden confirmada / recuperada: procede a despacho
@@ -178,6 +180,20 @@ export function processCheckoutAttemptResult(
       shouldRetainAttempt: false,
       blockNewOrder: false,
       userMessage: `Tu pedido anterior ${orderNumText}fue registrado en el restaurante, pero ha sido cancelado por el establecimiento. Si deseas, puedes realizar un nuevo pedido.`,
+    };
+  }
+
+  if (code === "PREPAGO_REQUERIDO") {
+    // Conserva el mismo orderId, clientSecret y datos originales (shouldRetainAttempt: true, blockNewOrder: true)
+    // y permite reintentar el MISMO intento corrigiendo únicamente el método de pago a uno de prepago.
+    // Si otro camino concurrente ya creó el pedido con ese orderId, el servidor lo recuperará o devolverá conflicto.
+    return {
+      type: "PREPAGO_CORRECTION_REQUIRED",
+      shouldRetainAttempt: true,
+      blockNewOrder: true,
+      userMessage:
+        res.error ||
+        "Este restaurante exige pago anticipado para esta modalidad. Selecciona Deuna o Payphone para reintentar el mismo pedido sin duplicar compras.",
     };
   }
 
