@@ -499,10 +499,21 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
   const [isCheckingPreviousOrder, setIsCheckingPreviousOrder] = useState(false);
   const [checkoutBlockedMessage, setCheckoutBlockedMessage] = useState<string | null>(null);
   const [checkoutRejectionMessage, setCheckoutRejectionMessage] = useState<string | null>(null);
+  const checkoutRejectionRef = useRef<HTMLDivElement | null>(null);
   const [checkoutRecoveryNotice, setCheckoutRecoveryNotice] = useState<string | null>(null);
   const [isPrepagoCorrectionMode, setIsPrepagoCorrectionMode] = useState(false);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
+
+  useEffect(() => {
+    if (checkoutRejectionMessage && checkoutRejectionRef.current) {
+      checkoutRejectionRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [checkoutRejectionMessage]);
+
+  useEffect(() => {
+    setCheckoutRejectionMessage(null);
+  }, [isCheckoutOpen, effectiveModality]);
 
   // Restauración atómica y efecto de recuperación de compra pendiente desde sessionStorage
   const businessStorageKey = restaurant.slug || restaurant.id;
@@ -1675,7 +1686,10 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
     // Check schedule & blocked dates
     const scheduleCheck = isRestaurantOpen(restaurant, isDeliveryOrder ? "delivery" : "local");
     if (!scheduleCheck.isOpen) {
-      alert(`⛔ No se puede procesar el pedido.\n\n${scheduleCheck.reason || "El restaurante se encuentra fuera de horario de atención."}`);
+      setCheckoutRejectionMessage(
+        `No se puede procesar el pedido. ${scheduleCheck.reason || "El restaurante se encuentra fuera de horario de atención."}`
+      );
+      isSubmittingOrderRef.current = false;
       setIsSubmittingOrder(false);
       return;
     }
@@ -5475,7 +5489,12 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
               </div>
             )}
             {checkoutRejectionMessage && !checkoutBlockedMessage && (
-              <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs mb-3 flex items-center gap-2">
+              <div
+                ref={checkoutRejectionRef}
+                data-testid="checkout-rejection-notice"
+                role="alert"
+                className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs mb-3 flex items-center gap-2"
+              >
                 <span>⛔ {checkoutRejectionMessage}</span>
               </div>
             )}
