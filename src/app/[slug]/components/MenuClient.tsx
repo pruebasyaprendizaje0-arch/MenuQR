@@ -18,6 +18,11 @@ import { parseDishImages, getPrimaryDishImage } from "@/lib/dish-images";
 import { BusinessCompactFooter } from "@/components/footer/BusinessCompactFooter";
 import { syncTableOrderToPass } from "@/lib/ubicame-pass";
 import { buildPricingSnapshot, calculateV4OrderTotals } from "@/lib/order-pricing";
+import {
+  getTableFinalizedModalState,
+  getTableOrderStatusPresentation,
+  type TableFinalizedModalState,
+} from "@/lib/table-order-presentation";
 import { 
   Utensils, 
   ShoppingCart, 
@@ -703,7 +708,7 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
   const [billPaymentMethod, setBillPaymentMethod] = useState<"cash" | "qr" | "card">("cash");
   const [billTipPercent, setBillTipPercent] = useState<number>(0);
   const [isSubmittingBill, setIsSubmittingBill] = useState(false);
-  const [orderFinalizedNotice, setOrderFinalizedNotice] = useState<string | null>(null);
+  const [orderFinalizedNotice, setOrderFinalizedNotice] = useState<TableFinalizedModalState | null>(null);
   const [extraRoundSuccessToast, setExtraRoundSuccessToast] = useState(false);
   const [addedItemToast, setAddedItemToast] = useState<string | null>(null);
   const toastTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -1229,7 +1234,7 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
                 items: activeOrder.items,
                 allCatalogDishes: flatCatalog,
                 total: activeOrder.total,
-                orderStatus: activeOrder.estado === "listo" ? "¡Listo en Mesa!" : "En Cocina",
+                orderStatus: getTableOrderStatusPresentation(activeOrder).passOrderStatus,
                 customerName: activeOrder.cliente_nombre || customerName,
                 customerPhone: activeOrder.cliente_telefono || customerPhone,
               });
@@ -1244,15 +1249,9 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
               );
 
               if (closedOrder) {
-                if (closedOrder.estado === "pagado") {
-                  setOrderFinalizedNotice(
-                    `🎉 ¡La cuenta de la Mesa #${activeMesa} ha sido pagada y cerrada con éxito! Muchas gracias por visitarnos.`
-                  );
-                } else {
-                  setOrderFinalizedNotice(
-                    `ℹ️ La comanda de la Mesa #${activeMesa} ha sido liberada por el restaurante.`
-                  );
-                }
+                setOrderFinalizedNotice(
+                  getTableFinalizedModalState(closedOrder.estado, activeMesa)
+                );
 
                 if (Array.isArray(closedOrder.items) && closedOrder.items.length > 0) {
                   const flatCatalog: Dish[] = [];
@@ -1271,7 +1270,7 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
                     items: closedOrder.items,
                     allCatalogDishes: flatCatalog,
                     total: closedOrder.total,
-                    orderStatus: closedOrder.estado === "pagado" ? "Pagado" : "Liberado",
+                    orderStatus: getTableOrderStatusPresentation(closedOrder).passOrderStatus,
                     customerName: closedOrder.cliente_nombre || customerName,
                     customerPhone: closedOrder.cliente_telefono || customerPhone,
                   });
@@ -5817,24 +5816,50 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
             </div>
 
             {/* Status Pill */}
-            {liveTableOrder?.solicita_mesero ? (
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-red-500 text-white animate-pulse flex items-center gap-1 shrink-0 shadow-md">
-                <Bell className="w-3 h-3 text-white animate-spin" />
-                ¡Mesero Llamado!
-              </span>
-            ) : liveTableOrder?.estado === "por_pagar" ? (
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0">
-                💳 Por Pagar
-              </span>
-            ) : liveTableOrder?.estado === "listo" ? (
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0 flex items-center gap-1">
-                🍽️ ¡Listo en Mesa!
-              </span>
-            ) : (
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-teal-500/20 text-teal-300 border border-teal-500/40 shrink-0">
-                🍳 En Cocina
-              </span>
-            )}
+            {(() => {
+              const statusUI = getTableOrderStatusPresentation(liveTableOrder);
+              if (statusUI.kind === "mesero") {
+                return (
+                  <span data-testid="table-status-pill" className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-red-500 text-white animate-pulse flex items-center gap-1 shrink-0 shadow-md">
+                    <Bell className="w-3 h-3 text-white animate-spin" />
+                    {statusUI.pillLabel}
+                  </span>
+                );
+              }
+              if (statusUI.kind === "por_pagar") {
+                return (
+                  <span data-testid="table-status-pill" className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0">
+                    {statusUI.pillLabel}
+                  </span>
+                );
+              }
+              if (statusUI.kind === "listo") {
+                return (
+                  <span data-testid="table-status-pill" className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0 flex items-center gap-1">
+                    {statusUI.pillLabel}
+                  </span>
+                );
+              }
+              if (statusUI.kind === "en_cocina") {
+                return (
+                  <span data-testid="table-status-pill" className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-teal-500/20 text-teal-300 border border-teal-500/40 shrink-0">
+                    {statusUI.pillLabel}
+                  </span>
+                );
+              }
+              if (statusUI.kind === "pendiente_cocina") {
+                return (
+                  <span data-testid="table-status-pill" className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-sky-500/20 text-sky-300 border border-sky-500/40 shrink-0">
+                    {statusUI.pillLabel}
+                  </span>
+                );
+              }
+              return (
+                <span data-testid="table-status-pill" className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-slate-800 text-slate-300 border border-slate-700 shrink-0">
+                  {statusUI.pillLabel}
+                </span>
+              );
+            })()}
           </div>
 
           {/* Consumo Acumulado y Botones de Acción */}
@@ -6189,42 +6214,52 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
         </div>
       )}
 
-      {/* Modal: Cuenta Pagada con Éxito */}
+      {/* Modal: Cierre de Mesa (Pagada o Cancelada) */}
       {orderFinalizedNotice && (
-        <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-md animate-fade-in">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl animate-bounce-subtle">
-            <div className="w-16 h-16 rounded-3xl bg-emerald-500/20 text-emerald-400 grid place-items-center text-3xl mx-auto shadow-lg">
-              🎉
+        <div data-testid="order-finalized-modal" className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-md animate-fade-in">
+          <div className={`bg-slate-900 border border-slate-800 rounded-3xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl ${orderFinalizedNotice.celebrate ? "animate-bounce-subtle" : ""}`}>
+            <div className={`w-16 h-16 rounded-3xl grid place-items-center text-3xl mx-auto shadow-lg ${
+              orderFinalizedNotice.celebrate
+                ? "bg-emerald-500/20 text-emerald-400"
+                : "bg-slate-800 text-slate-300 border border-slate-700"
+            }`}>
+              {orderFinalizedNotice.icon}
             </div>
-            <h3 className="text-xl font-black text-white">¡Cuenta Pagada y Cerrada!</h3>
+            <h3 className="text-xl font-black text-white">{orderFinalizedNotice.title}</h3>
             <p className="text-xs text-slate-300 leading-relaxed">
-              {orderFinalizedNotice}
+              {orderFinalizedNotice.message}
             </p>
-            <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-left space-y-1.5">
-              <div className="flex items-center gap-1.5 text-xs font-black text-emerald-400">
-                <span>🎫</span>
-                <span>Visita Guardada en Ubícame Pass</span>
+            {orderFinalizedNotice.showPassCard && (
+              <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-left space-y-1.5">
+                <div className="flex items-center gap-1.5 text-xs font-black text-emerald-400">
+                  <span>🎫</span>
+                  <span>Visita Guardada en Ubícame Pass</span>
+                </div>
+                <p className="text-[11px] text-slate-300 leading-snug">
+                  Guardamos <strong>{restaurant.name}</strong> y tus platos en tu pase digital para que puedas repetir pedidos en 1 clic.
+                </p>
+                <Link
+                  href="/pass"
+                  target="_blank"
+                  className="inline-block text-[11px] font-black text-emerald-400 hover:text-emerald-300 underline pt-0.5"
+                >
+                  Abrir Mi Ubícame Pass ↗
+                </Link>
               </div>
-              <p className="text-[11px] text-slate-300 leading-snug">
-                Guardamos <strong>{restaurant.name}</strong> y tus platos en tu pase digital para que puedas repetir pedidos en 1 clic.
-              </p>
-              <Link
-                href="/pass"
-                target="_blank"
-                className="inline-block text-[11px] font-black text-emerald-400 hover:text-emerald-300 underline pt-0.5"
-              >
-                Abrir Mi Ubícame Pass ↗
-              </Link>
-            </div>
+            )}
             <button
               onClick={() => {
                 setOrderFinalizedNotice(null);
                 setSelectedTable("");
                 setCustomerName("");
               }}
-              className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase tracking-wider transition active:scale-95 shadow-lg"
+              className={`w-full py-3.5 rounded-2xl text-white font-black text-xs uppercase tracking-wider transition active:scale-95 shadow-lg ${
+                orderFinalizedNotice.celebrate
+                  ? "bg-emerald-600 hover:bg-emerald-500"
+                  : "bg-slate-700 hover:bg-slate-600"
+              }`}
             >
-              ¡Muchas Gracias! Cerrar
+              {orderFinalizedNotice.buttonLabel}
             </button>
           </div>
         </div>
