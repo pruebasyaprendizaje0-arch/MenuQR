@@ -1,6 +1,9 @@
 "use client";
 
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { useConfirmDialog } from "@/components/ConfirmModal";
+import { normalizeVerticalConfig, resolveBusinessVertical, BusinessVertical } from "@/lib/business-labels";
 import { 
   superAdminLogoutAction, 
   extendTrialAction, 
@@ -90,7 +93,6 @@ import { SuperAdminAnnouncementsTab } from "./SuperAdminAnnouncementsTab";
 import { SuperAdminOpsTab } from "./SuperAdminOpsTab";
 import { BusinessBackupModal } from "./BusinessBackupModal";
 import { ecuadorData, parishData } from "@/lib/ecuador";
-import { resolveBusinessVertical, BusinessVertical } from "@/lib/business-labels";
 
 export const VERTICAL_TABS: {
   id: "all" | BusinessVertical;
@@ -342,6 +344,14 @@ export function SuperAdminDashboard({
   analyticsData?: any;
   globalAnnouncement?: any;
 }) {
+  const router = useRouter();
+  const [, startRefreshTransition] = useTransition();
+  const { requestConfirm, confirmDialogElement } = useConfirmDialog();
+  const [superAdminToast, setSuperAdminToast] = useState<string | null>(null);
+  const showSuperAdminToast = (msg: string) => {
+    setSuperAdminToast(msg);
+    setTimeout(() => setSuperAdminToast((prev) => (prev === msg ? null : prev)), 4000);
+  };
   const validTabs = ["directory", "analytics", "announcements", "collections", "elite_ops", "kanban", "prospects", "reminders", "ops"];
   const [activeTab, setActiveTab] = useState<"directory" | "analytics" | "announcements" | "collections" | "elite_ops" | "kanban" | "prospects" | "reminders" | "ops">(
     initialTab && validTabs.includes(initialTab)
@@ -668,12 +678,17 @@ export function SuperAdminDashboard({
   };
 
   const handleDeleteEliteTask = async (taskId: string) => {
-    if (!confirm("¿Deseas eliminar esta tarea de soporte?")) return;
+    const ok = await requestConfirm({
+      title: "Eliminar tarea de soporte",
+      message: "¿Deseas eliminar esta tarea de soporte?",
+      confirmLabel: "Eliminar",
+    });
+    if (!ok) return;
     const res = await deleteEliteTaskAction(taskId);
     if (res?.success) {
       setEliteTaskList(prev => prev.filter(t => t.id !== taskId));
     } else {
-      alert(res?.error || "Error al eliminar tarea.");
+      showSuperAdminToast(res?.error || "Error al eliminar tarea.");
     }
   };
 
@@ -686,10 +701,16 @@ export function SuperAdminDashboard({
   };
 
   const handleExtendTrial = async (id: string, days: number, name: string) => {
-    if (confirm(`¿Deseas extender el período de prueba de "${name}" por ${days} días?`)) {
+    const ok = await requestConfirm({
+      title: "Extender período de prueba",
+      message: `¿Deseas extender el período de prueba de "${name}" por ${days} días?`,
+      confirmLabel: "Extender",
+      tone: "warning",
+    });
+    if (ok) {
       const res = await extendTrialAction(id, days);
       if (res?.success) {
-        alert("Período de prueba extendido con éxito.");
+        showSuperAdminToast("Período de prueba extendido con éxito.");
         if (res.newTrialEndsAt) {
           setRestaurantList(prev => prev.map(r => r.id === id ? { ...r, trialEndsAt: res.newTrialEndsAt! } : r));
         }
@@ -744,10 +765,17 @@ export function SuperAdminDashboard({
   };
 
   const handleDeleteRestaurant = async (id: string, name: string) => {
-    if (confirm(`¿Estás seguro de eliminar permanentemente el restaurante "${name}"? Esta acción borrará todas sus categorías, platos y cuenta de usuario asociadas.`)) {
+    const ok = await requestConfirm({
+      title: "Eliminar restaurante",
+      message: `¿Estás seguro de eliminar permanentemente el restaurante "${name}"? Esta acción borrará todas sus categorías, platos y cuenta de usuario asociadas.`,
+      confirmLabel: "Eliminar permanentemente",
+      tone: "danger",
+    });
+    if (ok) {
       const res = await deleteRestaurantAction(id);
       if (res?.success) {
-        alert("Restaurante eliminado correctamente.");
+        setRestaurantList(prev => prev.filter(r => r.id !== id));
+        showSuperAdminToast("Restaurante eliminado correctamente.");
       }
     }
   };
@@ -877,7 +905,6 @@ export function SuperAdminDashboard({
     if (res?.error) {
       setCreateError(res.error);
     } else {
-      alert("¡Nuevo negocio creado con éxito!");
       setIsCreateModalOpen(false);
       setCreateData({
         userName: "",
@@ -892,7 +919,10 @@ export function SuperAdminDashboard({
         plan: "FREE",
         vertical: "restaurante"
       });
-      window.location.reload();
+      showSuperAdminToast("¡Nuevo negocio creado con éxito!");
+      startRefreshTransition(() => {
+        router.refresh();
+      });
     }
   };
 
@@ -901,20 +931,54 @@ export function SuperAdminDashboard({
     setEditLoading(true);
     setEditError("");
 
-    const res = await superAdminUpdateRestaurantAction(editingRestaurant.id, {
-      ...editData,
-      whatsapp: editData.whatsapp.trim(),
-    });
+    const savedId = editingRestaurant.id;
+    const savedSnapshot = { ...editData, whatsapp: editData.whatsapp.trim() };
+
+    const res = await superAdminUpdateRestaurantAction(savedId, savedSnapshot);
     setEditLoading(false);
 
     if (res?.error) {
       setEditError(res.error);
     } else {
+      const normV = normalizeVerticalConfig(savedSnapshot.vertical);
+      setRestaurantList((prev) =>
+        prev.map((r) => {
+          if (r.id !== savedId) return r;
+          let existingCustom: any = {};
+          try {
+            existingCustom = r.customLabels
+              ? typeof r.customLabels === "string"
+                ? JSON.parse(r.customLabels)
+                : r.customLabels
+              : {};
+          } catch {}
+          existingCustom.vertical = normV.customVertical;
+          existingCustom.businessSubType = normV.businessSubType;
+          return {
+            ...r,
+            name: savedSnapshot.restaurantName,
+            slug: savedSnapshot.slug,
+            whatsappNumber: savedSnapshot.whatsapp,
+            locality: savedSnapshot.locality || null,
+            address: savedSnapshot.address || null,
+            slogan: savedSnapshot.slogan || null,
+            description: savedSnapshot.description || null,
+            schedule: savedSnapshot.schedule || null,
+            specialty: savedSnapshot.specialty || null,
+            plan: savedSnapshot.plan,
+            businessType: normV.businessType,
+            catalogMode: normV.catalogMode,
+            customLabels: JSON.stringify(existingCustom),
+          };
+        })
+      );
       setIsConfirmingWhatsappRemoval(false);
-      alert("¡Información del negocio guardada con éxito!");
       setIsEditModalOpen(false);
       setEditingRestaurant(null);
-      window.location.reload();
+      showSuperAdminToast("¡Información del negocio guardada con éxito!");
+      startRefreshTransition(() => {
+        router.refresh();
+      });
     }
   };
 
@@ -2294,7 +2358,13 @@ export function SuperAdminDashboard({
 
                                 <button
                                   onClick={async () => {
-                                    if (confirm(`¿Deseas ingresar al panel de "${res.name}" en Modo Puesta en Marcha / Asistencia?`)) {
+                                    const ok = await requestConfirm({
+                                      title: "Ingresar en Modo Asistencia",
+                                      message: `¿Deseas ingresar al panel de "${res.name}" en Modo Puesta en Marcha / Asistencia?`,
+                                      confirmLabel: "Ingresar",
+                                      tone: "default",
+                                    });
+                                    if (ok) {
                                       await impersonateUserAction(res.userId, res.id);
                                     }
                                   }}
@@ -2879,7 +2949,13 @@ export function SuperAdminDashboard({
                         {r?.userId && (
                           <button
                             onClick={async () => {
-                              if (confirm(`¿Deseas ingresar al panel de "${r.name}" para subir fotos y editar platos en Modo Asistencia?`)) {
+                              const ok = await requestConfirm({
+                                title: "Ingresar en Modo Asistencia",
+                                message: `¿Deseas ingresar al panel de "${r.name}" para subir fotos y editar platos en Modo Asistencia?`,
+                                confirmLabel: "Ingresar",
+                                tone: "default",
+                              });
+                              if (ok) {
                                 await impersonateUserAction(r.userId, r.id);
                               }
                             }}
@@ -3148,7 +3224,13 @@ export function SuperAdminDashboard({
 
                             <button
                               onClick={async () => {
-                                if (confirm(`¿Eliminar prospecto "${lead.name}"?`)) {
+                                const ok = await requestConfirm({
+                                  title: "Eliminar prospecto",
+                                  message: `¿Eliminar prospecto "${lead.name}"?`,
+                                  confirmLabel: "Eliminar",
+                                  tone: "danger",
+                                });
+                                if (ok) {
                                   await deleteProspectLeadAction(lead.id);
                                 }
                               }}
@@ -4713,9 +4795,20 @@ export function SuperAdminDashboard({
           slug: r.slug,
         }))}
         onRestoredSuccess={() => {
-          window.location.reload();
+          startRefreshTransition(() => router.refresh());
         }}
       />
+
+      {superAdminToast && (
+        <div
+          data-testid="superadmin-toast"
+          className="fixed bottom-5 right-5 z-[180] px-4 py-3 rounded-xl bg-emerald-600 text-white text-xs font-bold shadow-2xl border border-emerald-400/30"
+        >
+          {superAdminToast}
+        </div>
+      )}
+
+      {confirmDialogElement}
     </div>
   );
 }

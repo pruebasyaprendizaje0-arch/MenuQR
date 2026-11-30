@@ -48,6 +48,7 @@ export default function BatchDishModal({
   const [isDragging, setIsDragging] = useState(false);
   const [parsedRows, setParsedRows] = useState<ParsedDishRow[]>([]);
   const [loading, setLoading] = useState(false);
+  const [importMode, setImportMode] = useState<"update_existing" | "create_only">("update_existing");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -301,13 +302,19 @@ export default function BatchDishModal({
       imageUrl: r.imageUrl,
     }));
 
-    const res = await createBatchDishesAction(restaurantId, payload);
+    const res = await createBatchDishesAction(restaurantId, payload, { mode: importMode });
     setLoading(false);
 
     if (res.error) {
       setErrorMsg(res.error);
     } else {
-      setSuccessMsg(`¡Importación exitosa! Se agregaron ${res.count} platos${res.createdCategoriesCount ? ` y se crearon ${res.createdCategoriesCount} nuevas categorías.` : "."}`);
+      const updatedCount = (res as any).updatedCount ?? 0;
+      const createdCount = (res as any).createdCount ?? res.count ?? 0;
+      const summaryParts: string[] = [];
+      if (createdCount > 0) summaryParts.push(`${createdCount} nuevos`);
+      if (updatedCount > 0) summaryParts.push(`${updatedCount} actualizados`);
+      const detail = summaryParts.length > 0 ? summaryParts.join(" y ") : `${res.count} procesados`;
+      setSuccessMsg(`¡Importación exitosa! ${detail}${res.createdCategoriesCount ? ` (y ${res.createdCategoriesCount} nuevas categorías)` : "."}`);
       setTimeout(() => {
         onSuccess();
         onClose();
@@ -666,11 +673,39 @@ export default function BatchDishModal({
                 </div>
               </div>
 
-              <div className="flex items-start gap-2 text-[11px] text-slate-400 bg-slate-950/40 p-3 rounded-xl border border-slate-800/60">
-                <Info className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
-                <p>
-                  <strong>Tip pro:</strong> Puedes verificar y editar la categoría, nombre, descripción, URL de imagen y precio de cada plato directamente en la tabla antes de confirmar.
-                </p>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[11px] text-slate-300 bg-slate-950/60 p-3 rounded-xl border border-slate-800/80">
+                <div className="flex items-start gap-2 text-slate-400">
+                  <Info className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                  <p>
+                    <strong>Modo al reimportar:</strong> elige si deseas actualizar platos existentes con el mismo nombre o crear filas nuevas.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="batch-mode-update-existing"
+                    onClick={() => setImportMode("update_existing")}
+                    className={`px-3 py-1.5 rounded-lg font-bold border transition ${
+                      importMode === "update_existing"
+                        ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/50"
+                        : "bg-slate-900 text-slate-400 border-slate-700 hover:text-white"
+                    }`}
+                  >
+                    Actualizar existentes
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="batch-mode-create-only"
+                    onClick={() => setImportMode("create_only")}
+                    className={`px-3 py-1.5 rounded-lg font-bold border transition ${
+                      importMode === "create_only"
+                        ? "bg-amber-500/20 text-amber-300 border-amber-500/50"
+                        : "bg-slate-900 text-slate-400 border-slate-700 hover:text-white"
+                    }`}
+                  >
+                    Solo crear nuevos
+                  </button>
+                </div>
               </div>
             </div>
           )}

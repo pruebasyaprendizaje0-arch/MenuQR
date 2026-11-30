@@ -31,10 +31,16 @@ export default function SocketHandler(
     if (res.socket?.server && !res.socket.server.io) {
       res.socket.server.io = existingIO;
     }
+    const engine = (existingIO as any).engine;
+    if (engine && typeof engine.handleRequest === "function" && req.url?.includes("EIO=")) {
+      engine.handleRequest(req, res);
+      return;
+    }
     return res.end();
   }
 
-  if (!res.socket?.server?.io) {
+  let ioInstance = res.socket?.server?.io;
+  if (!ioInstance) {
     console.log("[Socket.IO] Inicializando servidor Socket.IO...");
     const io = new ServerIO(res.socket.server as any, {
       path: "/api/socket",
@@ -87,8 +93,15 @@ export default function SocketHandler(
 
     res.socket.server.io = io;
     setIO(io);
+    ioInstance = io;
   } else {
-    setIO(res.socket.server.io);
+    setIO(ioInstance);
+  }
+
+  const engine = (ioInstance as any)?.engine;
+  if (engine && typeof engine.handleRequest === "function" && req.url?.includes("EIO=")) {
+    engine.handleRequest(req, res);
+    return;
   }
 
   res.end();

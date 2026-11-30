@@ -353,7 +353,7 @@ export function CocinaClient({
       } catch (err) {
         console.warn("[Cocina fallback poll] Error:", err);
       }
-    }, 8000);
+    }, 3000);
 
     return () => {
       isPolling = false;
@@ -367,6 +367,7 @@ export function CocinaClient({
 
     const socket = io({
       path: "/api/socket",
+      addTrailingSlash: false,
       transports: ["polling", "websocket"],
       query: { negocio_id: negocio.id },
     });
@@ -374,12 +375,18 @@ export function CocinaClient({
     socketRef.current = socket;
 
     socket.on("connect", () => {
+      console.info("[Cocina Socket] connected", { id: socket.id, transport: socket.io?.engine?.transport?.name });
       setSocketConnected(true);
       setIsLiveConnected(true);
       socket.emit("join_negocio", negocio.id);
     });
 
-    socket.on("disconnect", () => {
+    socket.on("connect_error", (err: any) => {
+      console.warn("[Cocina Socket] connect_error:", err?.message || err);
+    });
+
+    socket.on("disconnect", (reason: any) => {
+      console.info("[Cocina Socket] disconnected:", reason);
       setSocketConnected(false);
       setIsLiveConnected(false);
     });
@@ -965,12 +972,26 @@ export function CocinaClient({
         ? pedido.camarero_nombre
         : null;
 
+    const dinerName =
+      pedido.cliente_nombre && pedido.cliente_nombre.trim() !== ""
+        ? pedido.cliente_nombre.trim()
+        : null;
+
+    const attendeeLabel =
+      dinerName && realWaiterName
+        ? `${dinerName} · Mesero: ${realWaiterName}`
+        : dinerName
+        ? dinerName
+        : realWaiterName
+        ? `Mesero: ${realWaiterName}`
+        : "Comensal";
+
     return (
       <div>
         <span className="text-xl font-black text-white tracking-tight">Mesa {pedido.mesa}</span>
         <div className="flex items-center space-x-1.5 text-xs text-slate-400 mt-0.5">
           <User className="w-3 h-3 text-slate-500" />
-          <span>{realWaiterName || pedido.cliente_nombre || "Camarero"}</span>
+          <span data-testid="cocina-table-attendee">{attendeeLabel}</span>
         </div>
       </div>
     );

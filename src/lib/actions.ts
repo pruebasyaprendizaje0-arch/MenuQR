@@ -20,6 +20,7 @@ import { sendPasswordResetEmail } from "@/lib/email";
 import { recordSlugChange, sanitizeSlug } from "@/lib/slugs";
 import { trackAnalyticsEvent } from "@/lib/analytics";
 import { saveUploadedFile } from "@/lib/storage";
+import { normalizeVerticalConfig } from "@/lib/business-labels";
 import {
   assertDailyMenuVisibleLimitTx,
   CONCURRENT_CATEGORY_CHANGE_ERR,
@@ -641,23 +642,34 @@ export async function updateRestaurantAction(restaurantId: string, formData: For
     await recordSlugChange(restaurantId, currentRestaurant.slug, newSlug);
   }
 
-  const businessType = (formData.get("businessType") as any) || "RESTAURANT";
-  const catalogMode = (formData.get("catalogMode") as any) || "MENU";
-  const enableTableOrdering = formData.has("enableTableOrdering")
-    ? (formData.get("enableTableOrdering") === "true" || formData.get("enableTableOrdering") === "on")
-    : true;
-  const enableDeliveryParam = formData.has("enableDelivery")
-    ? (formData.get("enableDelivery") === "true" || formData.get("enableDelivery") === "on")
-    : true;
-  const enablePickupParam = formData.has("enablePickup")
-    ? (formData.get("enablePickup") === "true" || formData.get("enablePickup") === "on")
-    : true;
   const customLabelsParam = formData.get("customLabels") as string || null;
 
   let parsedCustomLabels: any = {};
   try {
     parsedCustomLabels = customLabelsParam ? JSON.parse(customLabelsParam) : {};
   } catch {}
+
+  const verticalSource =
+    (formData.get("businessType") as string) ||
+    parsedCustomLabels.businessSubType ||
+    parsedCustomLabels.vertical ||
+    "RESTAURANT";
+  const normalizedVertical = normalizeVerticalConfig(verticalSource);
+  const businessType = normalizedVertical.businessType;
+  const catalogMode =
+    (formData.get("catalogMode") as any) || normalizedVertical.catalogMode;
+  const enableTableOrdering = formData.has("enableTableOrdering")
+    ? (formData.get("enableTableOrdering") === "true" || formData.get("enableTableOrdering") === "on")
+    : normalizedVertical.enableTableOrdering;
+  const enableDeliveryParam = formData.has("enableDelivery")
+    ? (formData.get("enableDelivery") === "true" || formData.get("enableDelivery") === "on")
+    : true;
+  const enablePickupParam = formData.has("enablePickup")
+    ? (formData.get("enablePickup") === "true" || formData.get("enablePickup") === "on")
+    : true;
+
+  parsedCustomLabels.vertical = normalizedVertical.customVertical;
+  parsedCustomLabels.businessSubType = normalizedVertical.businessSubType;
 
   const prepagoDelivery = formData.has("prepagoDelivery")
     ? (formData.get("prepagoDelivery") === "true" || formData.get("prepagoDelivery") === "on")
@@ -1701,10 +1713,16 @@ export interface BatchDishInput {
   sku?: string | null;
 }
 
-export async function createBatchDishesAction(restaurantId: string, dishes: BatchDishInput[]) {
+export async function createBatchDishesAction(
+  restaurantId: string,
+  dishes: BatchDishInput[],
+  options?: { mode?: "create_only" | "update_existing" }
+) {
   await refreshUserSession();
   const auth = await verifyRestaurantOwnership(restaurantId);
   if (!auth.authorized) return { error: auth.error };
+
+  const importMode = options?.mode === "update_existing" ? "update_existing" : "create_only";
 
   if (!Array.isArray(dishes) || dishes.length === 0) {
     return { error: "No se proporcionaron platos para importar." };
@@ -1749,7 +1767,12 @@ export async function createBatchDishesAction(restaurantId: string, dishes: Batc
   }
 
   // Run in database transaction
-  let result: { count: number; createdCategoriesCount: number };
+  let result: {
+    count: number;
+    createdCount: number;
+    updatedCount: number;
+    createdCategoriesCount: number;
+  };
   try {
     result = await prisma.$transaction(async (tx) => {
       // 1. Create missing categories
@@ -1794,6 +1817,92 @@ export async function createBatchDishesAction(restaurantId: string, dishes: Batc
         };
       });
 
+      if (importMode === "update_existing") {
+        const existingDishes = await tx.dish.findMany({
+          where: { restaurantId },
+          select: {
+            id: true,
+            name: true,
+            categoryId: true,
+            imageUrl: true,
+            isVisible: true,
+          },
+        });
+
+        const byCatAndName = new Map<string, typeof existingDishes[number]>();
+        const byName = new Map<string, typeof existingDishes[number]>();
+        for (const ed of existingDishes) {
+          const normName = ed.name.trim().toLowerCase();
+          byCatAndName.set(`${ed.categoryId}::${normName}`, ed);
+          if (!byName.has(normName)) {
+            byName.set(normName, ed);
+          }
+        }
+
+        const dedupedIncoming = new Map<string, typeof dishesData[number]>();
+        for (const d of dishesData) {
+          dedupedIncoming.set(d.name.trim().toLowerCase(), d);
+        }
+
+        const toCreate: typeof dishesData = [];
+        let updatedCount = 0;
+
+        for (const [normName, d] of dedupedIncoming.entries()) {
+          const existing = byCatAndName.get(`${d.categoryId}::${normName}`) || byName.get(normName);
+          if (existing) {
+            await tx.dish.update({
+              where: { id: existing.id },
+              data: {
+                name: d.name,
+                description: d.description,
+                price: d.price,
+                costPrice: d.costPrice,
+                supplierId: d.supplierId,
+                stock: d.stock,
+                minStock: d.minStock,
+                trackStock: d.trackStock,
+                barcode: d.barcode,
+                sku: d.sku,
+                imageUrl: d.imageUrl || existing.imageUrl,
+                isAvailable: d.isAvailable,
+                categoryId: d.categoryId,
+              },
+            });
+            updatedCount++;
+          } else {
+            toCreate.push(d);
+          }
+        }
+
+        const visibleByCategory = new Map<string, number>();
+        for (const d of toCreate) {
+          if (d.isVisible) {
+            visibleByCategory.set(d.categoryId, (visibleByCategory.get(d.categoryId) || 0) + 1);
+          }
+        }
+        const sortedVisibleEntries = Array.from(visibleByCategory.entries()).sort(([a], [b]) =>
+          a.localeCompare(b)
+        );
+        for (const [catId, count] of sortedVisibleEntries) {
+          await assertDailyMenuVisibleLimitTx(tx, {
+            categoryId: catId,
+            restaurantId,
+            incomingVisibleCount: count,
+          });
+        }
+
+        if (toCreate.length > 0) {
+          await tx.dish.createMany({ data: toCreate });
+        }
+
+        return {
+          count: updatedCount + toCreate.length,
+          createdCount: toCreate.length,
+          updatedCount,
+          createdCategoriesCount: newCategoriesToCreate.length,
+        };
+      }
+
       const visibleByCategory = new Map<string, number>();
       for (const d of dishesData) {
         if (d.isVisible) {
@@ -1818,6 +1927,8 @@ export async function createBatchDishesAction(restaurantId: string, dishes: Batc
 
       return {
         count: dishesData.length,
+        createdCount: dishesData.length,
+        updatedCount: 0,
         createdCategoriesCount: newCategoriesToCreate.length,
       };
     });
@@ -1837,7 +1948,9 @@ export async function createBatchDishesAction(restaurantId: string, dishes: Batc
 
   return { 
     success: true, 
-    count: result.count, 
+    count: result.count,
+    createdCount: result.createdCount,
+    updatedCount: result.updatedCount,
     createdCategoriesCount: result.createdCategoriesCount 
   };
 }
@@ -2459,26 +2572,14 @@ export async function superAdminCreateRestaurantAction(data: {
     const localityParts = [data.province, data.canton, data.parroquia, data.sector].filter(Boolean);
     const locality = localityParts.length > 0 ? localityParts.join(", ") : null;
 
-    const vertical = data.vertical || "restaurante";
-    let businessType: "RESTAURANT" | "RETAIL" | "SERVICES" | "GENERAL_CATALOG" = "RESTAURANT";
-    let catalogMode: "MENU" | "CATALOG" = "MENU";
-    if (vertical === "retail") {
-      businessType = "RETAIL";
-      catalogMode = "CATALOG";
-    } else if (vertical === "servicios") {
-      businessType = "SERVICES";
-      catalogMode = "CATALOG";
-    } else if (vertical === "reservas") {
-      businessType = "SERVICES";
-      catalogMode = "CATALOG";
-    } else if (vertical === "citas") {
-      businessType = "SERVICES";
-      catalogMode = "MENU";
-    }
+    const normalizedVertical = normalizeVerticalConfig(data.vertical || "restaurante");
+    const businessType = normalizedVertical.businessType;
+    const catalogMode = normalizedVertical.catalogMode;
+    const enableTableOrdering = normalizedVertical.enableTableOrdering;
 
     const customLabels = JSON.stringify({
-      vertical,
-      businessSubType: vertical.toUpperCase(),
+      vertical: normalizedVertical.customVertical,
+      businessSubType: normalizedVertical.businessSubType,
     });
 
     const defaultTrial = new Date();
@@ -2501,6 +2602,7 @@ export async function superAdminCreateRestaurantAction(data: {
         trialEndsAt,
         businessType,
         catalogMode,
+        enableTableOrdering,
         customLabels,
       }
     });
@@ -2623,25 +2725,14 @@ export async function superAdminUpdateRestaurantAction(
 
   let businessTypeUpdate: any = undefined;
   let catalogModeUpdate: any = undefined;
+  let enableTableOrderingUpdate: boolean | undefined = undefined;
   let customLabelsUpdate: any = undefined;
 
   if (data.vertical) {
-    if (data.vertical === "retail") {
-      businessTypeUpdate = "RETAIL";
-      catalogModeUpdate = "CATALOG";
-    } else if (data.vertical === "servicios") {
-      businessTypeUpdate = "SERVICES";
-      catalogModeUpdate = "CATALOG";
-    } else if (data.vertical === "reservas") {
-      businessTypeUpdate = "SERVICES";
-      catalogModeUpdate = "CATALOG";
-    } else if (data.vertical === "citas") {
-      businessTypeUpdate = "SERVICES";
-      catalogModeUpdate = "MENU";
-    } else {
-      businessTypeUpdate = "RESTAURANT";
-      catalogModeUpdate = "MENU";
-    }
+    const normalizedVertical = normalizeVerticalConfig(data.vertical);
+    businessTypeUpdate = normalizedVertical.businessType;
+    catalogModeUpdate = normalizedVertical.catalogMode;
+    enableTableOrderingUpdate = normalizedVertical.enableTableOrdering;
 
     let existingCustom: any = {};
     if (restaurant.customLabels) {
@@ -2649,8 +2740,8 @@ export async function superAdminUpdateRestaurantAction(
         existingCustom = typeof restaurant.customLabels === "string" ? JSON.parse(restaurant.customLabels) : restaurant.customLabels;
       } catch {}
     }
-    existingCustom.vertical = data.vertical;
-    existingCustom.businessSubType = data.vertical.toUpperCase();
+    existingCustom.vertical = normalizedVertical.customVertical;
+    existingCustom.businessSubType = normalizedVertical.businessSubType;
     customLabelsUpdate = JSON.stringify(existingCustom);
   }
 
@@ -2671,6 +2762,7 @@ export async function superAdminUpdateRestaurantAction(
       ...(data.plan === "PRO" || data.plan === "ELITE" ? { trialEndsAt: futureTrial } : {}),
       ...(businessTypeUpdate ? { businessType: businessTypeUpdate } : {}),
       ...(catalogModeUpdate ? { catalogMode: catalogModeUpdate } : {}),
+      ...(typeof enableTableOrderingUpdate === "boolean" ? { enableTableOrdering: enableTableOrderingUpdate } : {}),
       ...(customLabelsUpdate ? { customLabels: customLabelsUpdate } : {}),
       bankName: data.bankName || null,
       bankAccountType: data.bankAccountType || null,

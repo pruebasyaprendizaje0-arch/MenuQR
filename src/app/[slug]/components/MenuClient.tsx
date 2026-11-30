@@ -352,7 +352,7 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
   const [cart, setCart] = useState<CartItem[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState<"cash" | "deuna" | "payphone" | "qr">("cash");
+  const [paymentMethod, setPaymentMethod] = useState<"cash" | "deuna" | "payphone" | "qr" | null>(null);
   const [cashBillAmount, setCashBillAmount] = useState<string>("exact");
   const [customCashAmount, setCustomCashAmount] = useState<string>("");
   const [copiedPhoneField, setCopiedPhoneField] = useState<string | null>(null);
@@ -446,15 +446,10 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
   const isPrepagoBlockedNoMethods = isPrepagoRequired && !hasAnyPrepagoMethod;
 
   useEffect(() => {
-    if (!isPrepagoRequired) return;
-    if (paymentMethod === "cash") {
-      if (hasDeunaOrBankMethod) {
-        setPaymentMethod("deuna");
-      } else if (hasPayphoneMethod) {
-        setPaymentMethod("payphone");
-      }
+    if (isPrepagoRequired && paymentMethod === "cash") {
+      setPaymentMethod(null);
     }
-  }, [isPrepagoRequired, paymentMethod, hasDeunaOrBankMethod, hasPayphoneMethod]);
+  }, [isPrepagoRequired, paymentMethod]);
   const [suggestedAspect, setSuggestedAspect] = useState<"1:1" | "9:16">(
     bLabels.suggestedAspectRatio || bLabels.imageAspectRatio || "1:1"
   );
@@ -1607,7 +1602,7 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
     );
   };
 
-  const handleSendOrder = async (selectedMethod: "cash" | "deuna" | "payphone" | "qr") => {
+  const handleSendOrder = async (selectedMethod: "cash" | "deuna" | "payphone" | "qr" | null) => {
     if (isSubmittingOrderRef.current || isRestoringAttempt) return;
     if (checkoutBlockedMessage) {
       alert(checkoutBlockedMessage);
@@ -1616,13 +1611,18 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
     if (isPrepagoBlockedNoMethods) {
       const msg = "Este establecimiento exige pago anticipado para esta modalidad, pero no tiene métodos de prepago configurados.";
       setCheckoutRejectionMessage(msg);
-      alert(`⛔ ${msg}`);
+      return;
+    }
+    if (!selectedMethod) {
+      const msg = isPrepagoRequired
+        ? "Selecciona un método de pago anticipado (Deuna o Payphone) antes de confirmar tu pedido."
+        : "Selecciona un método de pago (Efectivo, Deuna o Payphone) antes de confirmar tu pedido.";
+      setCheckoutRejectionMessage(msg);
       return;
     }
     if (isPrepagoRequired && selectedMethod === "cash") {
       const msg = "Este establecimiento exige pago anticipado para esta modalidad. Selecciona Deuna o Payphone.";
       setCheckoutRejectionMessage(msg);
-      alert(`⏳ ${msg}`);
       return;
     }
     if (cart.length === 0 && !pendingAttemptRef.current) return;
@@ -4574,7 +4574,7 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
                     {!isPrepagoRequired ? (
                       <button
                         type="button"
-                        onClick={() => setPaymentMethod("cash")}
+                        onClick={() => { setPaymentMethod("cash"); setCheckoutRejectionMessage(null); }}
                         className={`p-3 rounded-2xl border text-left flex flex-col justify-between h-24 transition-all duration-200 cursor-pointer ${
                           paymentMethod === "cash"
                             ? "border-emerald-400 bg-emerald-500/20 text-white shadow-lg shadow-emerald-500/10 ring-1 ring-emerald-400"

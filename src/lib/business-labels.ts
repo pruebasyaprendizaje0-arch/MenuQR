@@ -395,11 +395,14 @@ export function resolveBusinessVertical(restaurant: {
   }
 
   // 1. Configuración explícita en customLabels
-  if (custom.vertical === "reservas" || custom.businessSubType === "RESERVAS") return "reservas";
-  if (custom.vertical === "servicios" || custom.businessSubType === "SERVICIOS" || custom.businessSubType === "TECNICO") return "servicios";
-  if (custom.vertical === "citas" || custom.businessSubType === "CITAS") return "citas";
-  if (custom.vertical === "retail" || custom.businessSubType === "RETAIL" || custom.businessSubType === "CATALOGO") return "retail";
-  if (custom.vertical === "restaurante" || custom.businessSubType === "RESTAURANTE") return "restaurante";
+  const vNorm = typeof custom.vertical === "string" ? custom.vertical.trim().toLowerCase() : "";
+  const subNorm = typeof custom.businessSubType === "string" ? custom.businessSubType.trim().toUpperCase() : "";
+
+  if (vNorm === "reservas" || subNorm === "RESERVAS") return "reservas";
+  if (vNorm === "servicios" || subNorm === "SERVICIOS" || subNorm === "TECNICO") return "servicios";
+  if (vNorm === "citas" || subNorm === "CITAS") return "citas";
+  if (vNorm === "retail" || vNorm === "ctalo" || vNorm === "catalogo" || subNorm === "RETAIL" || subNorm === "CATALOGO") return "retail";
+  if (vNorm === "restaurante" || vNorm === "menuqr" || subNorm === "RESTAURANTE" || subNorm === "RESTAURANT") return "restaurante";
 
   // 2. Detección inteligente por nombre / especialidad / descripción si no está definido
   const corpus = `${restaurant.name || ""} ${restaurant.specialty || ""} ${restaurant.description || ""}`.toLowerCase();
@@ -438,4 +441,72 @@ export function resolveBusinessVertical(restaurant: {
   }
 
   return "restaurante";
+}
+
+export interface NormalizedVerticalConfig {
+  canonicalVertical: BusinessVertical;
+  businessType: "RESTAURANT" | "RETAIL" | "SERVICES" | "GENERAL_CATALOG";
+  catalogMode: "MENU" | "CATALOG";
+  enableTableOrdering: boolean;
+  customVertical: "menuqr" | "ctalo" | "reservas" | "servicios" | "citas";
+  businessSubType: "RESTAURANT" | "RETAIL" | "RESERVAS" | "SERVICIOS" | "CITAS";
+}
+
+/**
+ * Unifica cualquier entrada de vertical / giro / businessType hacia los campos
+ * persistidos juntos en Restaurant (`businessType`, `catalogMode`, `enableTableOrdering`,
+ * `customLabels.vertical` y `customLabels.businessSubType`).
+ */
+export function normalizeVerticalConfig(input: string | null | undefined): NormalizedVerticalConfig {
+  const raw = String(input || "").trim().toLowerCase();
+
+  if (raw === "reservas") {
+    return {
+      canonicalVertical: "reservas",
+      businessType: "SERVICES",
+      catalogMode: "CATALOG",
+      enableTableOrdering: false,
+      customVertical: "reservas",
+      businessSubType: "RESERVAS",
+    };
+  }
+  if (raw === "servicios" || raw === "tecnico") {
+    return {
+      canonicalVertical: "servicios",
+      businessType: "SERVICES",
+      catalogMode: "CATALOG",
+      enableTableOrdering: false,
+      customVertical: "servicios",
+      businessSubType: "SERVICIOS",
+    };
+  }
+  if (raw === "citas") {
+    return {
+      canonicalVertical: "citas",
+      businessType: "SERVICES",
+      catalogMode: "MENU",
+      enableTableOrdering: false,
+      customVertical: "citas",
+      businessSubType: "CITAS",
+    };
+  }
+  if (raw === "retail" || raw === "ctalo" || raw === "catalogo" || raw === "general_catalog" || raw === "catalog") {
+    return {
+      canonicalVertical: "retail",
+      businessType: "RETAIL",
+      catalogMode: "CATALOG",
+      enableTableOrdering: false,
+      customVertical: "ctalo",
+      businessSubType: "RETAIL",
+    };
+  }
+
+  return {
+    canonicalVertical: "restaurante",
+    businessType: "RESTAURANT",
+    catalogMode: "MENU",
+    enableTableOrdering: true,
+    customVertical: "menuqr",
+    businessSubType: "RESTAURANT",
+  };
 }

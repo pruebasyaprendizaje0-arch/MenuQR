@@ -1,7 +1,9 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback, useRef, Fragment } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef, useTransition, Fragment } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useConfirmDialog } from "@/components/ConfirmModal";
 import { getBusinessLabels, resolveBusinessVertical } from "@/lib/business-labels";
 import { 
   logoutUserAction, 
@@ -702,6 +704,17 @@ export function AdminDashboard({
     active: boolean;
   } | null;
 }) {
+  const router = useRouter();
+  const [, startRefreshTransition] = useTransition();
+  const { requestConfirm, confirmDialogElement } = useConfirmDialog();
+  const [adminToast, setAdminToast] = useState<string | null>(null);
+  const showAdminToast = (msg: string) => {
+    setAdminToast(msg);
+    setTimeout(() => setAdminToast((prev) => (prev === msg ? null : prev)), 4000);
+  };
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [isSavingDish, setIsSavingDish] = useState(false);
+
   const isCitasVertical = resolveBusinessVertical(restaurant) === "citas";
   const isReservasVertical = resolveBusinessVertical(restaurant) === "reservas";
   const [isMounted, setIsMounted] = useState(false);
@@ -1201,15 +1214,21 @@ export function AdminDashboard({
   const isServiciosTecnicos = selectedPreset === "SERVICIOS";
 
   const resolveTargetMenuHref = () => {
-    const base = isLodging
-      ? `/reservas/${restaurant.slug}`
-      : isServiciosTecnicos
-      ? `/servicios/${restaurant.slug}`
-      : (restaurant as any).businessType === "SERVICES"
-      ? `/citas/${restaurant.slug}`
-      : (restaurant as any).businessType === "RETAIL" || (restaurant as any).businessType === "GENERAL_CATALOG"
-      ? `/ctalo/${restaurant.slug}`
-      : `/${restaurant.slug}`;
+    const resolvedVertical = resolveBusinessVertical({
+      ...restaurant,
+      businessType: selectedBusinessType,
+      customLabels: currentCustomLabelsJSON,
+    });
+    const base =
+      resolvedVertical === "reservas"
+        ? `/reservas/${restaurant.slug}`
+        : resolvedVertical === "servicios"
+        ? `/servicios/${restaurant.slug}`
+        : resolvedVertical === "citas"
+        ? `/citas/${restaurant.slug}`
+        : resolvedVertical === "retail"
+        ? `/ctalo/${restaurant.slug}`
+        : `/${restaurant.slug}`;
 
     if (typeof window !== "undefined") {
       const host = window.location.host.toLowerCase();
@@ -4078,28 +4097,41 @@ export function AdminDashboard({
               </form>
             </div>
             
-            <form 
-              action={async (formData) => {
-                const combinedLocality = [province, canton, parroquia, sector].map(s => s.trim()).filter(Boolean).join(" | ");
-                formData.set("locality", combinedLocality);
-                // Sincronización integral de recargos, tarifas y modalidades
-                formData.set("ivaPercent", String(ivaPercent));
-                formData.set("servicePercent", String(servicePercent));
-                formData.set("deliveryCost", String(deliveryCost));
-                formData.set("deliveryEnabled", enableDeliveryState ? "true" : "false");
-                formData.set("enableDelivery", enableDeliveryState ? "true" : "false");
-                formData.set("deliveryRates", JSON.stringify(kmRates));
-                formData.set("ivaOnTable", String(ivaOnTable));
-                formData.set("ivaOnTakeout", String(ivaOnTakeout));
-                formData.set("serviceOnTable", String(serviceOnTable));
-                formData.set("serviceOnTakeout", String(serviceOnTakeout));
-                formData.set("enablePickup", enablePickup ? "true" : "false");
-                formData.set("enableTableOrdering", enableTableOrdering ? "true" : "false");
-                formData.set("prepagoDelivery", prepagoDelivery ? "true" : "false");
-                formData.set("prepagoTakeout", prepagoTakeout ? "true" : "false");
-                formData.set("customLabels", currentCustomLabelsJSON);
-                await updateRestaurantAction(restaurant.id, formData);
-                alert("Configuración del negocio actualizada correctamente.");
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (isSavingProfile) return;
+                setIsSavingProfile(true);
+                try {
+                  const formData = new FormData(e.currentTarget);
+                  const combinedLocality = [province, canton, parroquia, sector].map(s => s.trim()).filter(Boolean).join(" | ");
+                  formData.set("locality", combinedLocality);
+                  // Sincronización integral de recargos, tarifas y modalidades
+                  formData.set("ivaPercent", String(ivaPercent));
+                  formData.set("servicePercent", String(servicePercent));
+                  formData.set("deliveryCost", String(deliveryCost));
+                  formData.set("deliveryEnabled", enableDeliveryState ? "true" : "false");
+                  formData.set("enableDelivery", enableDeliveryState ? "true" : "false");
+                  formData.set("deliveryRates", JSON.stringify(kmRates));
+                  formData.set("ivaOnTable", String(ivaOnTable));
+                  formData.set("ivaOnTakeout", String(ivaOnTakeout));
+                  formData.set("serviceOnTable", String(serviceOnTable));
+                  formData.set("serviceOnTakeout", String(serviceOnTakeout));
+                  formData.set("enablePickup", enablePickup ? "true" : "false");
+                  formData.set("enableTableOrdering", enableTableOrdering ? "true" : "false");
+                  formData.set("prepagoDelivery", prepagoDelivery ? "true" : "false");
+                  formData.set("prepagoTakeout", prepagoTakeout ? "true" : "false");
+                  formData.set("customLabels", currentCustomLabelsJSON);
+                  const res = await updateRestaurantAction(restaurant.id, formData);
+                  if (res && "error" in res && res.error) {
+                    showAdminToast(res.error as string);
+                  } else {
+                    showAdminToast("Configuración del negocio actualizada correctamente.");
+                    startRefreshTransition(() => router.refresh());
+                  }
+                } finally {
+                  setIsSavingProfile(false);
+                }
               }}
               className="bg-slate-900/50 border border-slate-800/80 rounded-2xl p-6 space-y-6 backdrop-blur-md"
             >
@@ -6709,13 +6741,18 @@ export function AdminDashboard({
                       <button
                         type="button"
                         onClick={async () => {
-                          if (confirm(`¿Estás seguro de eliminar la categoría "${cat.name}"? Se borrarán todos sus platos.`)) {
+                          const ok = await requestConfirm({
+                            title: "Eliminar categoría",
+                            message: `¿Estás seguro de eliminar la categoría "${cat.name}"? Se borrarán todos sus platos.`,
+                            confirmLabel: "Eliminar",
+                          });
+                          if (ok) {
                             const res = await deleteCategoryAction(cat.id);
                             if (res && "error" in res && res.error) {
-                              alert(res.error);
+                              showAdminToast(res.error as string);
                             } else {
-                              alert(`¡Categoría "${cat.name}" eliminada con éxito!`);
-                              window.location.reload();
+                              showAdminToast(`¡Categoría "${cat.name}" eliminada con éxito!`);
+                              startRefreshTransition(() => router.refresh());
                             }
                           }
                         }}
@@ -6817,13 +6854,18 @@ export function AdminDashboard({
                           </button>
                           <button
                             onClick={async () => {
-                              if (confirm(`¿Estás seguro de eliminar la categoría "${cat.name}"? Se borrarán todos sus platos.`)) {
+                              const ok = await requestConfirm({
+                                title: "Eliminar categoría",
+                                message: `¿Estás seguro de eliminar la categoría "${cat.name}"? Se borrarán todos sus platos.`,
+                                confirmLabel: "Eliminar",
+                              });
+                              if (ok) {
                                 const res = await deleteCategoryAction(cat.id);
                                 if (res && 'error' in res && res.error) {
-                                  alert(res.error);
+                                  showAdminToast(res.error as string);
                                 } else {
-                                  alert(`¡Categoría "${cat.name}" eliminada con éxito!`);
-                                  window.location.reload();
+                                  showAdminToast(`¡Categoría "${cat.name}" eliminada con éxito!`);
+                                  startRefreshTransition(() => router.refresh());
                                 }
                               }
                             }}
@@ -6960,14 +7002,19 @@ export function AdminDashboard({
                         <button
                           type="button"
                           onClick={async () => {
-                            if (confirm(`¿Estás seguro de eliminar la categoría "${editingCategory.name}"? Se borrarán todos sus platos.`)) {
+                            const ok = await requestConfirm({
+                              title: "Eliminar categoría",
+                              message: `¿Estás seguro de eliminar la categoría "${editingCategory.name}"? Se borrarán todos sus platos.`,
+                              confirmLabel: "Eliminar",
+                            });
+                            if (ok) {
                               const res = await deleteCategoryAction(editingCategory.id);
                               if (res && 'error' in res && res.error) {
-                                alert(res.error);
+                                showAdminToast(res.error as string);
                               } else {
                                 setIsCategoryModalOpen(false);
-                                alert(`¡Categoría "${editingCategory.name}" eliminada con éxito!`);
-                                window.location.reload();
+                                showAdminToast(`¡Categoría "${editingCategory.name}" eliminada con éxito!`);
+                                startRefreshTransition(() => router.refresh());
                               }
                             }
                           }}
@@ -7499,13 +7546,18 @@ export function AdminDashboard({
                                   </button>
                                   <button
                                     onClick={async () => {
-                                      if (confirm(`¿Estás seguro de eliminar el plato "${dish.name}"?`)) {
+                                      const ok = await requestConfirm({
+                                        title: `Eliminar ${bLabels.itemSingle}`,
+                                        message: `¿Estás seguro de eliminar el plato "${dish.name}"?`,
+                                        confirmLabel: "Eliminar",
+                                      });
+                                      if (ok) {
                                         const res = await deleteDishAction(dish.id);
                                         if (res && 'error' in res && res.error) {
-                                          alert(res.error);
+                                          showAdminToast(res.error as string);
                                         } else {
-                                          alert(`¡Plato "${dish.name}" eliminado con éxito!`);
-                                          window.location.reload();
+                                          showAdminToast(`¡Plato "${dish.name}" eliminado con éxito!`);
+                                          startRefreshTransition(() => router.refresh());
                                         }
                                       }
                                     }}
@@ -7611,29 +7663,36 @@ export function AdminDashboard({
                       formData.append("vatRate", dishVatRate);
                       formData.append("hasIce", dishHasIce ? "true" : "false");
                       
-                      if (editingDish) {
-                        const res = await updateDishAction(editingDish.id, formData);
-                        if (res && 'error' in res && res.error) {
-                          alert(res.error);
-                          return;
+                      if (isSavingDish) return;
+                      setIsSavingDish(true);
+                      try {
+                        if (editingDish) {
+                          const res = await updateDishAction(editingDish.id, formData);
+                          if (res && 'error' in res && res.error) {
+                            showAdminToast(res.error as string);
+                            return;
+                          }
+                          if (dishSuggested !== suggestedDishIds.includes(editingDish.id)) {
+                            await toggleSuggestedDishAction(restaurant.id, editingDish.id);
+                          }
+                          setIsDishModalOpen(false);
+                          showAdminToast(`¡${bLabels.itemSingle} guardado con éxito!`);
+                        } else {
+                          const res = await createDishAction(dishCatId, formData);
+                          if (res && 'error' in res && res.error) {
+                            showAdminToast(res.error as string);
+                            return;
+                          }
+                          if (res && 'dish' in res && res.dish && dishSuggested) {
+                            await toggleSuggestedDishAction(restaurant.id, (res.dish as any).id);
+                          }
+                          setIsDishModalOpen(false);
+                          showAdminToast(`¡${bLabels.itemSingle} creado con éxito!`);
                         }
-                        if (dishSuggested !== suggestedDishIds.includes(editingDish.id)) {
-                          await toggleSuggestedDishAction(restaurant.id, editingDish.id);
-                        }
-                        alert(`¡${bLabels.itemSingle} guardado con éxito!`);
-                      } else {
-                        const res = await createDishAction(dishCatId, formData);
-                        if (res && 'error' in res && res.error) {
-                          alert(res.error);
-                          return;
-                        }
-                        if (res && 'dish' in res && res.dish && dishSuggested) {
-                          await toggleSuggestedDishAction(restaurant.id, (res.dish as any).id);
-                        }
-                        alert(`¡${bLabels.itemSingle} creado con éxito!`);
+                        startRefreshTransition(() => router.refresh());
+                      } finally {
+                        setIsSavingDish(false);
                       }
-                      setIsDishModalOpen(false);
-                      window.location.reload();
                     }}
                     className="space-y-4"
                   >
@@ -8389,14 +8448,19 @@ export function AdminDashboard({
                         <button
                           type="button"
                           onClick={async () => {
-                            if (confirm(`¿Estás seguro de eliminar "${editingDish.name}"?`)) {
+                            const ok = await requestConfirm({
+                              title: `Eliminar ${bLabels.itemSingle}`,
+                              message: `¿Estás seguro de eliminar "${editingDish.name}"?`,
+                              confirmLabel: "Eliminar",
+                            });
+                            if (ok) {
                               const res = await deleteDishAction(editingDish.id);
                               if (res && 'error' in res && res.error) {
-                                alert(res.error);
+                                showAdminToast(res.error as string);
                               } else {
                                 setIsDishModalOpen(false);
-                                alert(`¡${bLabels.itemSingle} "${editingDish.name}" eliminado con éxito!`);
-                                window.location.reload();
+                                showAdminToast(`¡${bLabels.itemSingle} "${editingDish.name}" eliminado con éxito!`);
+                                startRefreshTransition(() => router.refresh());
                               }
                             }
                           }}
@@ -8553,9 +8617,14 @@ export function AdminDashboard({
                           </button>
                           <button
                             onClick={async () => {
-                              if (confirm(`¿Estás seguro de eliminar la tarifa "${rate.name}"?`)) {
+                              const ok = await requestConfirm({
+                                title: "Eliminar tarifa",
+                                message: `¿Estás seguro de eliminar la tarifa "${rate.name}"?`,
+                                confirmLabel: "Eliminar",
+                              });
+                              if (ok) {
                                 await deleteSeasonRateAction(rate.id);
-                                alert(`¡Tarifa "${rate.name}" eliminada con éxito!`);
+                                showAdminToast(`¡Tarifa "${rate.name}" eliminada con éxito!`);
                               }
                             }}
                             className="inline-flex p-2 text-red-500/80 hover:text-red-400 bg-red-950/20 hover:bg-red-950/40 rounded-lg border border-red-900/20 transition-all"
@@ -8678,10 +8747,15 @@ export function AdminDashboard({
                         <button
                           type="button"
                           onClick={async () => {
-                            if (confirm(`¿Estás seguro de eliminar la tarifa "${editingSeasonRate.name}"?`)) {
+                            const ok = await requestConfirm({
+                              title: "Eliminar tarifa",
+                              message: `¿Estás seguro de eliminar la tarifa "${editingSeasonRate.name}"?`,
+                              confirmLabel: "Eliminar",
+                            });
+                            if (ok) {
                               await deleteSeasonRateAction(editingSeasonRate.id);
                               setIsSeasonModalOpen(false);
-                              alert(`¡Tarifa "${editingSeasonRate.name}" eliminada con éxito!`);
+                              showAdminToast(`¡Tarifa "${editingSeasonRate.name}" eliminada con éxito!`);
                             }
                           }}
                           className="px-3.5 py-2.5 rounded-xl text-xs font-bold text-red-400 bg-red-950/40 hover:bg-red-900/50 border border-red-800/40 transition flex items-center gap-1.5"
@@ -8831,12 +8905,17 @@ export function AdminDashboard({
                             <button
                               type="button"
                               onClick={async () => {
-                                if (confirm(`¿Eliminar el cupón "${coupon.code}"?`)) {
+                                const ok = await requestConfirm({
+                                  title: "Eliminar cupón",
+                                  message: `¿Eliminar el cupón "${coupon.code}"?`,
+                                  confirmLabel: "Eliminar",
+                                });
+                                if (ok) {
                                   const res = await deleteCouponAction(coupon.id, restaurant.id);
                                   if (res.success) {
                                     setCoupons(prev => prev.filter(c => c.id !== coupon.id));
                                   } else if (res.error) {
-                                    alert(res.error);
+                                    showAdminToast(res.error);
                                   }
                                 }
                               }}
@@ -10637,9 +10716,15 @@ export function AdminDashboard({
                                 </button>
                                 <button
                                   onClick={async () => {
-                                    if (confirm(`¿Eliminar al cliente "${cust.name}"?`)) {
+                                    const ok = await requestConfirm({
+                                      title: "Eliminar cliente",
+                                      message: `¿Eliminar al cliente "${cust.name}"?`,
+                                      confirmLabel: "Eliminar",
+                                    });
+                                    if (ok) {
                                       await deleteCustomerAction(cust.id);
-                                      window.location.reload();
+                                      showAdminToast(`Cliente "${cust.name}" eliminado.`);
+                                      startRefreshTransition(() => router.refresh());
                                     }
                                   }}
                                   className="p-2 rounded-xl bg-red-950/40 hover:bg-red-900/60 text-red-400 border border-red-900/40 transition active:scale-95"
@@ -12734,6 +12819,17 @@ export function AdminDashboard({
       restaurantName={restaurant.name}
       restaurantSlug={restaurant.slug}
     />
+
+    {adminToast && (
+      <div
+        data-testid="admin-toast"
+        className="fixed bottom-5 right-5 z-[180] px-4 py-3 rounded-xl bg-emerald-600 text-white text-xs font-bold shadow-2xl border border-emerald-400/30"
+      >
+        {adminToast}
+      </div>
+    )}
+
+    {confirmDialogElement}
   </div>
   );
 }
