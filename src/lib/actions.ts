@@ -38,7 +38,8 @@ import {
   attachPricingSnapshot,
   stripClientPricingFields,
 } from "@/lib/order-pricing";
-import { emitStockActualizado, emitProductoActualizado } from "@/lib/socket-server";
+import { emitStockActualizado, emitProductoActualizado, emitPedidoCancelado } from "@/lib/socket-server";
+import { cancelOrderInTransaction } from "@/lib/order-cancellation";
 import { notificarSuperAdmin } from "@/lib/telegramAdmin";
 
 
@@ -4391,7 +4392,7 @@ export async function updateOrderStatusAction(
     await refreshUserSession();
     const order = await prisma.order.findUnique({
       where: { id: orderId },
-      select: { id: true, restaurantId: true }
+      select: { id: true, restaurantId: true, isTest: true, restaurant: { select: { slug: true } } }
     });
 
     if (!order) {
@@ -4400,6 +4401,50 @@ export async function updateOrderStatusAction(
 
     const auth = await verifyRestaurantOwnership(order.restaurantId);
     if (!auth.authorized) return { error: auth.error };
+
+    if (status === "CANCELLED") {
+      await ensureDbTables();
+      const client = await pool.connect();
+      let cancelRes;
+      try {
+        await client.query("BEGIN");
+        cancelRes = await cancelOrderInTransaction(client, {
+          orderId,
+          motivo: "Cancelado desde administración",
+          canceladoPor: "admin",
+          isTest: Boolean(order.isTest),
+        });
+        await client.query("COMMIT");
+      } catch (txErr) {
+        await client.query("ROLLBACK");
+        throw txErr;
+      } finally {
+        client.release();
+      }
+
+      if (!cancelRes.alreadyCancelled) {
+        emitPedidoCancelado(order.restaurantId, {
+          pedido_id: orderId,
+          mesa: cancelRes.mesa,
+          motivo: "Cancelado desde administración",
+          cancelado_por: "admin",
+        });
+        if (cancelRes.updatedDishesForSocket.length > 0) {
+          emitStockActualizado(order.restaurantId, cancelRes.updatedDishesForSocket);
+          for (const ud of cancelRes.updatedDishesForSocket) {
+            emitProductoActualizado(order.restaurantId, ud);
+          }
+        }
+      }
+
+      revalidatePath(`/admin`);
+      revalidatePath(`/caja`);
+      revalidatePath(`/cocina`);
+      revalidatePath(`/${order.restaurant.slug}`);
+      revalidatePath(`/${order.restaurant.slug}/rastreo`);
+      revalidatePath(`/${order.restaurant.slug}/repartidor`);
+      return { success: true };
+    }
 
     const updateData: any = { status };
     if (driverData?.driverName !== undefined) {

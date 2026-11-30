@@ -126,7 +126,7 @@ export function emitItemCancelado(
     mesa: string;
     plato_nombre: string;
     motivo: string;
-    cancelado_por: "cocina" | "mesero";
+    cancelado_por: "cocina" | "mesero" | "admin" | "sistema";
   }
 ): void {
   const io = getIO();
@@ -148,7 +148,7 @@ export function emitPedidoCancelado(
     pedido_id: string;
     mesa: string;
     motivo: string;
-    cancelado_por: "cocina" | "mesero";
+    cancelado_por: "cocina" | "mesero" | "admin" | "sistema";
   }
 ): void {
   const io = getIO();

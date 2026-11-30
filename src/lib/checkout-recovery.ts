@@ -17,6 +17,13 @@ export interface PendingCheckoutAttempt {
   isTableOrder: boolean;
   isDeliveryOrder: boolean;
   savedAt: string;
+  orderCreated?: boolean;
+  orderNumber?: number;
+  dispatchToken?: string;
+  isRound?: boolean;
+  roundAttemptId?: string;
+  tableSessionToken?: string;
+  kdsItems?: KdsDispatchPayload["items"];
 }
 
 export type CheckoutErrorCode =
@@ -248,6 +255,7 @@ export interface KdsDispatchPayload {
 
 export interface KdsDispatchResult {
   confirmed: boolean;
+  timedOut?: boolean;
   status?: number;
   pedido?: any;
   error?: string;
@@ -268,8 +276,19 @@ export interface KdsDispatchResult {
 export async function executeKdsDispatch(
   fetchFn: typeof fetch,
   clientSecret: string,
-  payload: KdsDispatchPayload
+  payload: KdsDispatchPayload,
+  timeoutMs = 15000
 ): Promise<KdsDispatchResult> {
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  let timedOut = false;
+  const timerId =
+    controller && timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
   try {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -283,6 +302,7 @@ export async function executeKdsDispatch(
       method: "POST",
       headers,
       body: JSON.stringify(payload),
+      ...(controller ? { signal: controller.signal } : {}),
     });
 
     if (!res.ok) {
@@ -325,9 +345,20 @@ export async function executeKdsDispatch(
       } : undefined,
     };
   } catch (err: any) {
+    if (timedOut || err?.name === "AbortError") {
+      return {
+        confirmed: false,
+        timedOut: true,
+        error: "Tiempo de espera agotado al confirmar el envío a cocina.",
+      };
+    }
     return {
       confirmed: false,
       error: err?.message || "Excepción de red al contactar el KDS de cocina",
     };
+  } finally {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+    }
   }
 }

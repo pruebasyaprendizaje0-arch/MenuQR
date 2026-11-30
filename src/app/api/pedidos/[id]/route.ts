@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { pool, ensureDbTables } from "@/lib/db-pool";
 import { prisma } from "@/lib/db";
 import { emitPedidoActualizado, emitPedidoCancelado } from "@/lib/socket-server";
+import { cancelOrderInTransaction } from "@/lib/order-cancellation";
 import { syncSinglePedidoToPrisma } from "@/lib/order-sync";
 import {
   verifyOrderStaffAuth,
@@ -165,7 +166,16 @@ export async function PUT(
       // 5. Protección contra reactivación tardía de pedidos cancelados o vacíos (Regla de Inventario / Punto 3):
       // Si el pedido ya está cancelado, o si no le queda ninguna línea activa, queda estrictamente
       // prohibida su reactivación o aceptación en cocina.
-      if (existingOrder.estado === "cancelado" && (estado === "en_cocina" || estado === "listo")) {
+      let isPrismaOrderCancelled = false;
+      if (estado === "en_cocina" || estado === "listo") {
+        const { rows: prismaStatusRows } = await client.query(
+          `SELECT status FROM "Order" WHERE id = $1 LIMIT 1`,
+          [id]
+        );
+        isPrismaOrderCancelled = prismaStatusRows[0]?.status === "CANCELLED";
+      }
+
+      if ((existingOrder.estado === "cancelado" || isPrismaOrderCancelled) && (estado === "en_cocina" || estado === "listo")) {
         await client.query("ROLLBACK");
         return NextResponse.json(
           {
@@ -314,105 +324,15 @@ export async function PUT(
 
       pedido = updatedRows[0];
 
-      // Si se canceló el pedido completo, cancelar también sus items
+      // Si se canceló el pedido completo, cancelar también sus items y sincronizar Order/stock de forma idempotente
       if (estado === "cancelado") {
-        // Recalcular a total 0 y limpiar metadatos de recargos
-        let cancelMeta: any = {};
-        try {
-          cancelMeta = typeof pedido.metadata === "string" ? JSON.parse(pedido.metadata) : (pedido.metadata || {});
-        } catch {}
-        cancelMeta.subtotal = 0;
-        cancelMeta.iva = 0;
-        cancelMeta.service_charge = 0;
-
-        await client.query(
-          `UPDATE pedidos 
-           SET total = 0,
-               metadata = $1
-           WHERE id = $2`,
-          [JSON.stringify(cancelMeta), id]
-        );
-        pedido.total = 0;
-        pedido.metadata = cancelMeta;
-
-        // Devolver stock ÚNICAMENTE de las líneas que NO fueron aceptadas por cocina (estado_item !== 'en_cocina' y !== 'listo')
-        const { rows: activeItems } = await client.query(
-          `SELECT id, producto_id, cantidad, unidades_descontadas, estado_item, es_añadido FROM pedido_items 
-           WHERE pedido_id = $1 AND (estado_item IS NULL OR estado_item != 'cancelado')
-           ORDER BY id ASC
-           FOR UPDATE`,
-          [id]
-        );
-
-        const returnUnitsByDish = new Map<string, number>();
-        for (const it of activeItems) {
-          const isLineAccepted =
-            it.estado_item === "en_cocina" ||
-            it.estado_item === "preparando" ||
-            it.estado_item === "listo" ||
-            (!it.es_añadido && (
-              existingOrder.estado === "en_cocina" ||
-              existingOrder.estado === "preparando" ||
-              existingOrder.estado === "listo"
-            ));
-          if (!isLineAccepted && it.producto_id && typeof it.unidades_descontadas === "number" && it.unidades_descontadas > 0) {
-            const qty = Math.min(Number(it.cantidad) || 1, Number(it.unidades_descontadas));
-            if (qty > 0) {
-              returnUnitsByDish.set(it.producto_id, (returnUnitsByDish.get(it.producto_id) || 0) + qty);
-            }
-          }
-        }
-
-          const sortedDishIds = Array.from(returnUnitsByDish.keys()).sort();
-          for (const dishId of sortedDishIds) {
-            const qty = returnUnitsByDish.get(dishId) || 0;
-            const { rows: dishRows } = await client.query(
-              `SELECT id, stock, "trackStock" 
-               FROM "Dish" 
-               WHERE id = $1
-               LIMIT 1 
-               FOR UPDATE`,
-              [dishId]
-            );
-            if (dishRows.length > 0) {
-              const dish = dishRows[0];
-              if (dish.trackStock && typeof dish.stock === "number" && qty > 0) {
-                await client.query(
-                  `UPDATE "Dish" SET stock = stock + $1 WHERE id = $2`,
-                  [qty, dish.id]
-                );
-              }
-            }
-          }
-
-        await client.query(
-          `UPDATE pedido_items 
-           SET estado_item = 'cancelado',
-               motivo_cancelacion = COALESCE($1, 'Pedido cancelado'),
-               cancelado_por = COALESCE($2, 'sistema'),
-               cancelado_at = NOW()
-           WHERE pedido_id = $3 AND (estado_item IS NULL OR estado_item != 'cancelado')`,
-          [motivo || null, cancelado_por || null, id]
-        );
-
-        // Sincronizar espejos Order y OrderItem en la MISMA conexión transaccional
-        await client.query(
-          `UPDATE "OrderItem"
-           SET "lineStatus" = 'CANCELLED'
-           WHERE "orderId" = $1`,
-          [id]
-        );
-        await client.query(
-          `UPDATE "Order"
-           SET status = 'CANCELLED',
-               total = 0,
-               subtotal = 0,
-               iva = 0,
-               "serviceCharge" = 0,
-               "updatedAt" = NOW()
-           WHERE id = $1`,
-          [id]
-        );
+        const cancelRes = await cancelOrderInTransaction(client, {
+          orderId: id,
+          motivo: motivo || "Pedido cancelado",
+          canceladoPor: cancelado_por || "sistema",
+        });
+        pedido.total = cancelRes.pedidoTotal;
+        pedido.metadata = cancelRes.pedidoMetadata;
       }
 
       if (process.env.NODE_ENV === "test" && (globalThis as any).__testHooks?.failBeforeCommitInPut) {

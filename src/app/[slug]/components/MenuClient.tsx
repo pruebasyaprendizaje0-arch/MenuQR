@@ -494,6 +494,7 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
   const [isCheckingPreviousOrder, setIsCheckingPreviousOrder] = useState(false);
   const [checkoutBlockedMessage, setCheckoutBlockedMessage] = useState<string | null>(null);
   const [checkoutRejectionMessage, setCheckoutRejectionMessage] = useState<string | null>(null);
+  const [checkoutRecoveryNotice, setCheckoutRecoveryNotice] = useState<string | null>(null);
   const [isPrepagoCorrectionMode, setIsPrepagoCorrectionMode] = useState(false);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
@@ -514,28 +515,30 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
       const resolution = processCheckoutAttemptResult(recoveryResult);
 
       if (resolution.type === "RESOLVED_SUCCESS") {
-        if (!recoveryResult.dispatchToken) {
-          // Token ausente: despacho no confirmado. Conserva snapshot, claves y sessionStorage, muestra aviso y deja habilitado reintento.
-          alert("Tu pedido está registrado, pero falta confirmar su envío a cocina. Reintenta la comprobación; no hagas otro pedido");
-          setIsCheckingPreviousOrder(false);
-          setIsSubmittingOrder(false);
-          isSubmittingOrderRef.current = false;
-          setIsRestoringAttempt(false);
+        const effectiveDispatchToken = recoveryResult.dispatchToken || attempt.dispatchToken;
+        if (!effectiveDispatchToken) {
+          // Token ausente: despacho no confirmado. Conserva snapshot, claves y sessionStorage, muestra aviso no bloqueante y deja habilitado reintento.
+          console.warn("[Checkout Recovery]", { orderId: attempt.orderId, stage: "missing_dispatch_token" });
+          setCheckoutRecoveryNotice("Tu pedido está registrado, pero falta confirmar su envío a cocina. Reintenta la comprobación; no hagas otro pedido.");
           return;
         }
 
         const kdsPayload: KdsDispatchPayload = {
-          order_id: recoveryResult.orderId,
-          dispatch_token: recoveryResult.dispatchToken,
+          order_id: recoveryResult.orderId || attempt.orderId,
+          dispatch_token: effectiveDispatchToken,
           negocio_id: restaurant.id,
           slug: restaurant.slug,
           mesa: attempt.kdsTargetMesa,
           tipo_entrega: attempt.kdsTargetTipoEntrega,
           metodo_entrega: attempt.kdsMetodoEntrega,
           skip_stock_deduction: true,
-          items: (attempt.itemsData || []).map((i: any) => ({
+          is_round: Boolean((recoveryResult as any).isRound || attempt.isRound),
+          round_attempt_id: attempt.roundAttemptId || attempt.orderId,
+          table_session_token: (recoveryResult as any).tableSessionToken || attempt.tableSessionToken,
+          items: attempt.kdsItems || (attempt.itemsData || []).map((i: any, idx: number) => ({
             dishId: i.dishId || i.id,
             id: i.dishId || i.id,
+            orderItemId: (recoveryResult as any)?.items?.[idx]?.id || i.orderItemId || i.id,
             nombre: i.dishName || i.nombre || i.name,
             cantidad: i.quantity || i.cantidad || 1,
             precio: i.price ?? i.precio ?? 0,
@@ -545,18 +548,22 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
           cliente_telefono: attempt.customerPhone,
           cliente_direccion: attempt.fullCustomerAddress,
           costo_envio: attempt.deliveryCost,
-          total: attempt.total,
+          total: recoveryResult.total ?? attempt.total,
         };
 
         const kdsDispatchRes = await executeKdsDispatch(fetch, attempt.clientSecret, kdsPayload);
 
         if (!kdsDispatchRes.confirmed) {
-          // Ante error HTTP, respuesta inválida o excepción, conserva el intento original y sus claves
-          alert("Tu pedido está registrado, pero falta confirmar su envío a cocina. Reintenta la comprobación; no hagas otro pedido");
-          setIsCheckingPreviousOrder(false);
-          setIsSubmittingOrder(false);
-          isSubmittingOrderRef.current = false;
-          setIsRestoringAttempt(false);
+          // Ante error HTTP, respuesta inválida, timeout o excepción, conserva el intento original y sus claves con aviso no bloqueante
+          console.warn("[Checkout Recovery]", {
+            orderId: attempt.orderId,
+            stage: kdsDispatchRes.timedOut ? "kds_dispatch_timeout" : "kds_dispatch_unconfirmed",
+          });
+          setCheckoutRecoveryNotice(
+            kdsDispatchRes.timedOut
+              ? "La conexión con cocina tardó demasiado y no confirmó a tiempo. Tu pedido puede haberse registrado; reintenta la comprobación sin hacer otro pedido."
+              : "Tu pedido está registrado, pero falta confirmar su envío a cocina. Reintenta la comprobación; no hagas otro pedido."
+          );
           return;
         }
 
@@ -566,19 +573,23 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
 
         // CONFIRMACIÓN SATISFACTORIA:
         // Solo ahora se limpia el intento persistido, sus claves y snapshot
-        if (typeof window !== "undefined" && window.sessionStorage) {
-          clearPendingAttemptFromStorage(window.sessionStorage, restaurant.slug || restaurant.id);
-        }
+        try {
+          if (typeof window !== "undefined" && window.sessionStorage) {
+            clearPendingAttemptFromStorage(window.sessionStorage, restaurant.slug || restaurant.id);
+          }
+        } catch {}
         pendingAttemptRef.current = null;
         activeCheckoutKeysRef.current = null;
         setIsPrepagoCorrectionMode(false);
         setCheckoutRejectionMessage(null);
+        setCheckoutRecoveryNotice(null);
         setCart([]);
-        setOrderSuccessInfo({ orderNumber: recoveryResult.orderNumber || 1 });
-        setIsCheckingPreviousOrder(false);
-        setIsSubmittingOrder(false);
-        isSubmittingOrderRef.current = false;
-        setIsRestoringAttempt(false);
+        setIsCheckoutOpen(false);
+        if (attempt.isRound) {
+          setExtraRoundSuccessToast(true);
+        } else {
+          setOrderSuccessInfo({ orderNumber: recoveryResult.orderNumber || attempt.orderNumber || 1 });
+        }
         return;
       }
 
@@ -609,17 +620,17 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
       }
 
       if (resolution.type === "ORDER_WAS_CANCELLED") {
-        if (typeof window !== "undefined" && window.sessionStorage) {
-          clearPendingAttemptFromStorage(window.sessionStorage, restaurant.slug || restaurant.id);
-        }
+        try {
+          if (typeof window !== "undefined" && window.sessionStorage) {
+            clearPendingAttemptFromStorage(window.sessionStorage, restaurant.slug || restaurant.id);
+          }
+        } catch {}
         pendingAttemptRef.current = null;
         activeCheckoutKeysRef.current = null;
         setIsPrepagoCorrectionMode(false);
-        alert(resolution.userMessage);
-        setIsCheckingPreviousOrder(false);
-        setIsSubmittingOrder(false);
-        isSubmittingOrderRef.current = false;
-        setIsRestoringAttempt(false);
+        setCheckoutBlockedMessage(null);
+        setCheckoutRejectionMessage(null);
+        setCheckoutRecoveryNotice(resolution.userMessage);
         return;
       }
 
@@ -640,18 +651,18 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
 
       // RETRY_SAME_ATTEMPT: error de red o transitorio
       // Se conserva el snapshot intacto y se rehabilita la acción con botón de reintento
-      setIsCheckingPreviousOrder(false);
-      setIsSubmittingOrder(false);
-      isSubmittingOrderRef.current = false;
-      setIsRestoringAttempt(false);
+      setCheckoutRecoveryNotice(resolution.userMessage);
     } catch (err: any) {
-      processCheckoutAttemptResult(err);
+      const errRes = processCheckoutAttemptResult(err);
+      console.warn("[Checkout Recovery]", { orderId: attempt.orderId, stage: "recovery_exception" });
+      setCheckoutRecoveryNotice(errRes.userMessage);
+    } finally {
       setIsCheckingPreviousOrder(false);
       setIsSubmittingOrder(false);
       isSubmittingOrderRef.current = false;
       setIsRestoringAttempt(false);
     }
-  }, [restaurant.id, restaurant.slug]);
+  }, [restaurant.id, restaurant.slug, hasDeunaOrBankMethod, hasPayphoneMethod]);
 
   useEffect(() => {
     if (typeof window !== "undefined" && window.sessionStorage) {
@@ -1607,8 +1618,11 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
     if (cart.length === 0 && !pendingAttemptRef.current) return;
 
     setCheckoutRejectionMessage(null);
+    setCheckoutRecoveryNotice(null);
     isSubmittingOrderRef.current = true;
     setIsSubmittingOrder(true);
+
+    try {
 
     const isTableOrder = effectiveModality === "mesa";
     const isDeliveryOrder = effectiveModality === "domicilio";
@@ -2001,14 +2015,17 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
         return;
       }
       if (resolution.type === "ORDER_WAS_CANCELLED") {
-        isSubmittingOrderRef.current = false;
-        setIsSubmittingOrder(false);
-        if (typeof window !== "undefined" && window.sessionStorage) {
-          clearPendingAttemptFromStorage(window.sessionStorage, businessStorageKey);
-        }
+        try {
+          if (typeof window !== "undefined" && window.sessionStorage) {
+            clearPendingAttemptFromStorage(window.sessionStorage, businessStorageKey);
+          }
+        } catch {}
         pendingAttemptRef.current = null;
         activeCheckoutKeysRef.current = null;
-        alert(resolution.userMessage);
+        setIsPrepagoCorrectionMode(false);
+        setCheckoutBlockedMessage(null);
+        setCheckoutRejectionMessage(null);
+        setCheckoutRecoveryNotice(resolution.userMessage);
         return;
       }
       if (resolution.type === "DEFINITIVE_REJECTION") {
@@ -2111,12 +2128,41 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
     } catch {}
 
     // Sincronizar el pedido con el KDS de cocina y Caja POS en PostgreSQL (Mesas, Domicilio o Para Llevar)
+    const builtKdsItems = effectiveKdsItems.map((i: any, idx: number) => {
+      const orderItemId = (result as any)?.items?.[idx]?.id || i.orderItemId || i.id;
+      return {
+        dishId: i.dishId || i.id,
+        id: i.dishId || i.id,
+        orderItemId,
+        nombre: i.dishName || i.nombre || i.name,
+        cantidad: i.quantity || i.cantidad || 1,
+        precio: i.price ?? i.precio ?? 0,
+        notas: i.notes || i.modifiersNotes || null,
+      };
+    });
+
+    // Preservar estado de pedido creado + token KDS antes de despachar a cocina
+    const updatedAfterOrder: PendingCheckoutAttempt = {
+      ...newAttempt,
+      orderCreated: true,
+      orderNumber: result.orderNumber,
+      dispatchToken: result.dispatchToken,
+      isRound: Boolean(result.isRound || isExtraRound),
+      roundAttemptId: clientOrderId,
+      tableSessionToken: result.table_session_token || result.tableSessionToken || openTableSession?.tableSessionToken,
+      kdsItems: builtKdsItems,
+    };
+    pendingAttemptRef.current = updatedAfterOrder;
+    try {
+      if (typeof window !== "undefined" && window.sessionStorage) {
+        savePendingAttemptToStorage(window.sessionStorage, businessStorageKey, updatedAfterOrder);
+      }
+    } catch {}
+
     if (!result.dispatchToken) {
-      // Token ausente en el envío inicial: trata como despacho no confirmado
-      alert("Tu pedido está registrado, pero falta confirmar su envío a cocina. Reintenta la comprobación; no hagas otro pedido");
-      isSubmittingOrderRef.current = false;
-      setIsSubmittingOrder(false);
-      setIsCheckingPreviousOrder(false);
+      // Token ausente en el envío inicial: aviso no bloqueante y reintento seguro sin duplicar
+      console.warn("[Checkout Recovery]", { orderId: result.orderId || clientOrderId, stage: "missing_dispatch_token" });
+      setCheckoutRecoveryNotice("Tu pedido está registrado, pero falta confirmar su envío a cocina. Reintenta la comprobación; no hagas otro pedido.");
       return;
     }
 
@@ -2132,18 +2178,7 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
       is_round: Boolean(result.isRound || isExtraRound),
       round_attempt_id: clientOrderId,
       table_session_token: result.table_session_token || result.tableSessionToken || openTableSession?.tableSessionToken,
-      items: effectiveKdsItems.map((i: any, idx: number) => {
-        const orderItemId = (result as any)?.items?.[idx]?.id || i.orderItemId || i.id;
-        return {
-          dishId: i.dishId || i.id,
-          id: i.dishId || i.id,
-          orderItemId,
-          nombre: i.dishName || i.nombre || i.name,
-          cantidad: i.quantity || i.cantidad || 1,
-          precio: i.price ?? i.precio ?? 0,
-          notas: i.notes || i.modifiersNotes || null,
-        };
-      }),
+      items: builtKdsItems,
       cliente_nombre: effectiveCustomerName,
       cliente_telefono: effectiveCustomerPhone,
       cliente_direccion: effectiveCustomerAddress,
@@ -2154,12 +2189,17 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
     const kdsDispatchRes = await executeKdsDispatch(fetch, clientSecret, kdsPayload);
 
     if (!kdsDispatchRes.confirmed) {
-      // ANTE ERROR HTTP, RESPUESTA INVÁLIDA O EXCEPCIÓN:
-      // Conserva el intento original, sus claves y snapshot; no abre WhatsApp ni limpia carrito/storage.
-      alert("Tu pedido está registrado, pero falta confirmar su envío a cocina. Reintenta la comprobación; no hagas otro pedido");
-      isSubmittingOrderRef.current = false;
-      setIsSubmittingOrder(false);
-      setIsCheckingPreviousOrder(false);
+      // ANTE ERROR HTTP, RESPUESTA INVÁLIDA, TIMEOUT O EXCEPCIÓN:
+      // Conserva el intento original (pedido y despacho KDS) con aviso no bloqueante para reintentar sin duplicar.
+      console.warn("[Checkout Recovery]", {
+        orderId: result.orderId || clientOrderId,
+        stage: kdsDispatchRes.timedOut ? "kds_dispatch_timeout" : "kds_dispatch_unconfirmed",
+      });
+      setCheckoutRecoveryNotice(
+        kdsDispatchRes.timedOut
+          ? "La conexión con cocina tardó demasiado y no confirmó a tiempo. Tu pedido puede haberse registrado; reintenta la comprobación sin hacer otro pedido."
+          : "Tu pedido está registrado, pero falta confirmar su envío a cocina. Reintenta la comprobación; no hagas otro pedido."
+      );
       return;
     }
 
@@ -2167,21 +2207,19 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
       setLiveTableOrder(kdsDispatchRes.pedido);
     }
 
-    if (isExtraRound) {
-      setExtraRoundSuccessToast(true);
-    }
-
-    if (typeof window !== "undefined" && window.sessionStorage) {
-      window.sessionStorage.setItem(
-        `active_order_${restaurant.slug}`,
-        JSON.stringify({
-          orderId: result.orderId,
-          orderNumber: result.orderNumber,
-          clientSecret: clientSecret,
-          savedAt: new Date().toISOString(),
-        })
-      );
-    }
+    try {
+      if (typeof window !== "undefined" && window.sessionStorage) {
+        window.sessionStorage.setItem(
+          `active_order_${restaurant.slug}`,
+          JSON.stringify({
+            orderId: result.orderId,
+            orderNumber: result.orderNumber,
+            clientSecret: clientSecret,
+            savedAt: new Date().toISOString(),
+          })
+        );
+      }
+    } catch {}
 
     if (isTableOrder) {
       // Persistir sesión de mesa abierta (Opción 3)
@@ -2199,6 +2237,28 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
         localStorage.setItem(`menuqr_open_table_${restaurant.slug}`, JSON.stringify(sessionData));
       } catch {}
       setOpenTableSession(sessionData);
+    }
+
+    // CONFIRMAR AL COMPRADOR Y LIBERAR UI ANTES DE EFECTOS SECUNDARIOS (WhatsApp / popups)
+    try {
+      if (typeof window !== "undefined" && window.sessionStorage) {
+        clearPendingAttemptFromStorage(window.sessionStorage, businessStorageKey);
+      }
+    } catch {}
+    setCart([]);
+    activeCheckoutKeysRef.current = null;
+    pendingAttemptRef.current = null;
+    setCheckoutBlockedMessage(null);
+    setCheckoutRejectionMessage(null);
+    setCheckoutRecoveryNotice(null);
+    setIsPrepagoCorrectionMode(false);
+    setIsCheckoutOpen(false);
+
+    if (isTableOrder || isExtraRound) {
+      setExtraRoundSuccessToast(true);
+      setTimeout(() => setExtraRoundSuccessToast(false), 5000);
+    } else {
+      setOrderSuccessInfo({ orderNumber: result.orderNumber || 1 });
     }
 
     let message = isTableOrder 
@@ -2332,18 +2392,6 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
     const rawPhone = (restaurant.whatsappNumber || (restaurant as any).whatsapp || "").toString();
     let formattedPhone = rawPhone.replace(/\D/g, "");
     if (!formattedPhone) {
-      alert("¡Tu pedido se ha guardado exitosamente! No obstante, este comercio aún no ha configurado un número de WhatsApp para el envío directo del mensaje.");
-      if (typeof window !== "undefined" && window.sessionStorage) {
-        clearPendingAttemptFromStorage(window.sessionStorage, businessStorageKey);
-      }
-      setCart([]);
-      activeCheckoutKeysRef.current = null;
-      pendingAttemptRef.current = null;
-      setCheckoutBlockedMessage(null);
-      isSubmittingOrderRef.current = false;
-      setIsSubmittingOrder(false);
-      setIsCheckingPreviousOrder(false);
-      setIsCheckoutOpen(false);
       return;
     }
 
@@ -2355,28 +2403,23 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
       formattedPhone = "593" + formattedPhone.substring(1);
     }
 
-    const encodedMessage = encodeURIComponent(message);
-    const whatsappUrl = `https://wa.me/${formattedPhone}?text=${encodedMessage}`;
-    window.open(whatsappUrl, "_blank");
-    
-    // Vaciar solo los items del carrito para permitir pedir rondas extras
-    if (typeof window !== "undefined" && window.sessionStorage) {
-      clearPendingAttemptFromStorage(window.sessionStorage, businessStorageKey);
+    try {
+      const encodedMessage = encodeURIComponent(message);
+      const whatsappUrl = `https://wa.me/${formattedPhone}?text=${encodedMessage}`;
+      window.open(whatsappUrl, "_blank");
+    } catch {
+      console.warn("[Checkout Recovery]", { orderId: result.orderId || clientOrderId, stage: "whatsapp_open_failed" });
     }
-    setCart([]);
-    activeCheckoutKeysRef.current = null;
-    pendingAttemptRef.current = null;
-    setCheckoutBlockedMessage(null);
-    isSubmittingOrderRef.current = false;
-    setIsSubmittingOrder(false);
-    setIsCheckingPreviousOrder(false);
-    setIsCheckoutOpen(false);
-
-    if (isTableOrder) {
-      setExtraRoundSuccessToast(true);
-      setTimeout(() => setExtraRoundSuccessToast(false), 5000);
-    } else {
-      setOrderSuccessInfo({ orderNumber: result.orderNumber || 1 });
+    } catch (unexpectedErr) {
+      console.warn("[Checkout Recovery]", {
+        orderId: activeCheckoutKeysRef.current?.orderId || null,
+        stage: "checkout_unexpected_error",
+      });
+      setCheckoutRecoveryNotice("Ocurrió una interrupción al confirmar tu pedido. Tus datos se conservan; reintenta sin duplicar compras.");
+    } finally {
+      isSubmittingOrderRef.current = false;
+      setIsSubmittingOrder(false);
+      setIsCheckingPreviousOrder(false);
     }
   };
 
@@ -5437,6 +5480,11 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
                 <span>⛔ {checkoutRejectionMessage}</span>
               </div>
             )}
+            {checkoutRecoveryNotice && !checkoutBlockedMessage && !checkoutRejectionMessage && (
+              <div data-testid="checkout-recovery-notice" className="p-3 bg-amber-500/15 border border-amber-500/40 rounded-xl text-amber-200 text-xs mb-3 flex items-center gap-2">
+                <span>⚠️ {checkoutRecoveryNotice}</span>
+              </div>
+            )}
 
             {/* Confirm button */}
             <button
@@ -6397,51 +6445,61 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
         className={isCartOpen ? "hidden" : ""}
       />
 
-      {/* Order Success & Post-Checkout Ruleta Reward Modal */}
-      {isRuletaActiva && orderSuccessInfo && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
+      {/* Order Success & Optional Post-Checkout Ruleta Reward Modal */}
+      {orderSuccessInfo && (
+        <div data-testid="order-success-modal" className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
           <div className="relative w-full max-w-md rounded-3xl bg-slate-900 border border-slate-800 p-6 sm:p-7 text-center shadow-2xl space-y-4">
             <div className="w-16 h-16 rounded-3xl bg-gradient-to-tr from-emerald-500 to-amber-500 mx-auto grid place-items-center shadow-lg text-3xl animate-bounce">
-              🎉
+              {isRuletaActiva ? "🎉" : "✅"}
             </div>
             <div>
               <span className="inline-block px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-black uppercase tracking-wider mb-2">
-                ¡Pedido #{orderSuccessInfo.orderNumber} Enviado!
+                ¡Pedido #{orderSuccessInfo.orderNumber} Recibido!
               </span>
               <h3 className="text-2xl font-black text-white">¡Gracias por tu compra!</h3>
-              <p className="text-xs text-slate-300 mt-1">
-                Por realizar tu pedido, has desbloqueado <strong>1 Giro de la Suerte</strong> en nuestra Ruleta de Premios.
-              </p>
+              {isRuletaActiva ? (
+                <p className="text-xs text-slate-300 mt-1">
+                  Por realizar tu pedido, has desbloqueado <strong>1 Giro de la Suerte</strong> en nuestra Ruleta de Premios.
+                </p>
+              ) : (
+                <p className="text-xs text-slate-300 mt-1">
+                  Tu pedido fue registrado y enviado a cocina correctamente.
+                </p>
+              )}
             </div>
             
             <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-2 text-left text-xs">
               <div className="flex items-center gap-2 text-slate-300 font-medium">
                 <Check className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>Tu comanda fue registrada y enviada al WhatsApp del local.</span>
+                <span>El restaurante aún debe aceptar tu pedido.</span>
               </div>
-              <div className="flex items-center gap-2 text-amber-300 font-semibold">
-                <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>Gira ahora para ganar postres, descuentos o regalos.</span>
-              </div>
+              {isRuletaActiva && (
+                <div className="flex items-center gap-2 text-amber-300 font-semibold">
+                  <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>Gira ahora para ganar postres, descuentos o regalos.</span>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setRuletaContext({ isPostCheckout: true, orderNumber: orderSuccessInfo.orderNumber });
-                  setOrderSuccessInfo(null);
-                  setIsRuletaOpen(true);
-                }}
-                className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-red-600 via-amber-600 to-rose-600 hover:from-red-500 hover:to-amber-500 text-white font-black text-sm uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 transition duration-200 active:scale-95 cursor-pointer"
-              >
-                <Gift className="w-5 h-5" />
-                <span>¡Girar Mi Ruleta de Regalo!</span>
-              </button>
+              {isRuletaActiva && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRuletaContext({ isPostCheckout: true, orderNumber: orderSuccessInfo.orderNumber });
+                    setOrderSuccessInfo(null);
+                    setIsRuletaOpen(true);
+                  }}
+                  className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-red-600 via-amber-600 to-rose-600 hover:from-red-500 hover:to-amber-500 text-white font-black text-sm uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 transition duration-200 active:scale-95 cursor-pointer"
+                >
+                  <Gift className="w-5 h-5" />
+                  <span>¡Girar Mi Ruleta de Regalo!</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setOrderSuccessInfo(null)}
-                className="text-xs text-slate-400 hover:text-white underline font-semibold transition py-1 cursor-pointer"
+                className="w-full py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-xs text-white font-bold transition cursor-pointer"
               >
                 Continuar viendo el menú
               </button>
