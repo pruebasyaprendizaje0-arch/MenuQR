@@ -10,6 +10,10 @@ import {
   clearPendingAttemptFromStorage,
   processCheckoutAttemptResult,
   executeKdsDispatch,
+  runPreCheckoutStockCheck,
+  raceCreateOrderWithTimeout,
+  CREATE_ORDER_TIMEOUT_MS,
+  CREATE_ORDER_TIMEOUT_RECOVERY_MESSAGE,
   KdsDispatchPayload,
 } from "@/lib/checkout-recovery";
 import { SmartLogo, SmartCover } from "@/components/SmartImage";
@@ -522,7 +526,17 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
     setIsCheckingPreviousOrder(true);
     isSubmittingOrderRef.current = true;
     try {
-      const recoveryResult = await createOrderAction(attempt.actionPayload);
+      const racedRecovery = await raceCreateOrderWithTimeout(
+        createOrderAction(attempt.actionPayload),
+        CREATE_ORDER_TIMEOUT_MS
+      );
+      if (racedRecovery.timedOut || !racedRecovery.result) {
+        setCheckoutRecoveryNotice(
+          "La comprobación de tu pedido tardó demasiado. Reintenta la comprobación, no hagas otro pedido."
+        );
+        return;
+      }
+      const recoveryResult = racedRecovery.result;
       const resolution = processCheckoutAttemptResult(recoveryResult);
 
       if (resolution.type === "RESOLVED_SUCCESS") {
@@ -1774,31 +1788,22 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
       }
     }
 
-    // Pre-validar existencias de stock en el servidor en tiempo real
-    try {
-      const stockCheckRes = await fetch("/api/stock-check", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          restaurantId: restaurant.id,
-          items: cart.map((i) => ({ dishId: i.dish.id, quantity: i.quantity })),
-        }),
-      });
-      if (stockCheckRes.ok) {
-        const checkData = await stockCheckRes.json();
-        if (checkData && checkData.dishes) {
-          setLiveStockMap(checkData.dishes);
-        }
-        if (checkData && !checkData.valid && Array.isArray(checkData.adjustments)) {
-          const msgs = checkData.adjustments.map((a: any) => a.message);
-          alert("Aviso de disponibilidad de productos:\n\n" + msgs.join("\n"));
-          await refreshLiveStock(false);
-          isSubmittingOrderRef.current = false;
-          setIsSubmittingOrder(false);
-          return;
-        }
-      }
-    } catch {}
+    // Pre-validar existencias de stock en el servidor en tiempo real (máximo 8s; fallo seguro)
+    const stockPrecheck = await runPreCheckoutStockCheck(fetch, {
+      restaurantId: restaurant.id,
+      items: cart.map((i) => ({ dishId: i.dish.id, quantity: i.quantity })),
+    });
+    if (stockPrecheck.dishes) {
+      setLiveStockMap(stockPrecheck.dishes);
+    }
+    if (stockPrecheck.shouldBlock && Array.isArray(stockPrecheck.adjustments)) {
+      const msgs = stockPrecheck.adjustments.map((a: any) => a.message);
+      alert("Aviso de disponibilidad de productos:\n\n" + msgs.join("\n"));
+      await refreshLiveStock(false);
+      isSubmittingOrderRef.current = false;
+      setIsSubmittingOrder(false);
+      return;
+    }
 
     // Save order in database first
     const itemsData = cart.map((item) => ({
@@ -1988,7 +1993,13 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
       }
 
       try {
-        result = await createOrderAction(actionPayload);
+        const raced = await raceCreateOrderWithTimeout(createOrderAction(actionPayload));
+        if (raced.timedOut || !raced.result) {
+          setCheckoutRecoveryNotice(CREATE_ORDER_TIMEOUT_RECOVERY_MESSAGE);
+          await runPendingAttemptRecovery(newAttempt);
+          return;
+        }
+        result = raced.result;
       } catch (actionErr: any) {
         isSubmittingOrderRef.current = false;
         setIsSubmittingOrder(false);

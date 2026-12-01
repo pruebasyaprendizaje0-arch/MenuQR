@@ -268,6 +268,114 @@ export interface KdsDispatchResult {
   };
 }
 
+export const STOCK_CHECK_TIMEOUT_MS = 8000;
+export const CREATE_ORDER_TIMEOUT_MS = 25000;
+export const CREATE_ORDER_TIMEOUT_RECOVERY_MESSAGE =
+  "Estamos confirmando tu pedido, no lo envíes de nuevo";
+
+export interface StockCheckPrevalidationResult {
+  shouldBlock: boolean;
+  dishes?: Record<string, any>;
+  adjustments?: any[];
+  timedOut?: boolean;
+  failedOpen?: boolean;
+}
+
+/**
+ * Ejecuta la pre-validación de stock (/api/stock-check) con tope de tiempo (AbortController).
+ * Política de fallo segura: ante timeout, error de red o respuesta HTTP no ok,
+ * permite continuar hacia createOrderAction (fuente de verdad atómica) sin alert.
+ */
+export async function runPreCheckoutStockCheck(
+  fetchFn: typeof fetch,
+  payload: { restaurantId: string; items: Array<{ dishId: string; quantity: number }> },
+  timeoutMs = STOCK_CHECK_TIMEOUT_MS
+): Promise<StockCheckPrevalidationResult> {
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  let timedOut = false;
+  const timerId =
+    controller && timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
+  try {
+    const stockCheckRes = await fetchFn("/api/stock-check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+
+    if (!stockCheckRes.ok) {
+      return { shouldBlock: false, failedOpen: true };
+    }
+
+    const checkData = await stockCheckRes.json();
+    if (checkData && !checkData.valid && Array.isArray(checkData.adjustments)) {
+      return {
+        shouldBlock: true,
+        dishes: checkData.dishes,
+        adjustments: checkData.adjustments,
+      };
+    }
+
+    return {
+      shouldBlock: false,
+      dishes: checkData?.dishes,
+    };
+  } catch {
+    return {
+      shouldBlock: false,
+      timedOut,
+      failedOpen: true,
+    };
+  } finally {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+    }
+  }
+}
+
+export interface CreateOrderWithTimeoutResult {
+  timedOut: boolean;
+  result?: ActionResultLike;
+}
+
+/**
+ * Envuelve la llamada a createOrderAction con un tiempo máximo en cliente usando Promise.race.
+ * Si vence el tiempo, retorna { timedOut: true } para activar la recuperación idempotente
+ * sin crear un segundo pedido.
+ */
+export async function raceCreateOrderWithTimeout(
+  actionPromise: Promise<ActionResultLike>,
+  timeoutMs = CREATE_ORDER_TIMEOUT_MS
+): Promise<CreateOrderWithTimeoutResult> {
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<CreateOrderWithTimeoutResult>((resolve) => {
+    timerId = setTimeout(() => {
+      resolve({ timedOut: true });
+    }, timeoutMs);
+  });
+
+  try {
+    const raced = await Promise.race([
+      actionPromise.then((result): CreateOrderWithTimeoutResult => ({
+        timedOut: false,
+        result,
+      })),
+      timeoutPromise,
+    ]);
+    return raced;
+  } finally {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+    }
+  }
+}
+
 /**
  * Ejecuta el despacho hacia el KDS de cocina (/api/pedidos) y verifica que la respuesta HTTP
  * sea satisfactoria (2xx) y contenga kdsData.ok === true.
