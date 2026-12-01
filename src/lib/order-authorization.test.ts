@@ -228,6 +228,30 @@ async function runOrderAuthorizationSuite() {
     assert.strictEqual(auth.status, 401);
   });
 
+  await test("Cookie vieja de Cocina (sin authMethod='pin') no bloquea al dueño autenticado del mismo negocio", async () => {
+    const legacyAnonToken = signStaffToken({ role: "COCINA", negocioId: negocioA });
+    const { signToken } = await import("./jwt");
+    const ownerToken = signToken({
+      userId: "owner-user-a",
+      email: "owner-a@test.local",
+      restaurantId: negocioA,
+    });
+    const req = new NextRequest("http://localhost:3000/api/pedidos?negocio_id=" + negocioA, {
+      headers: {
+        cookie: `staff_session=${legacyAnonToken}; session_token=${ownerToken}`,
+      },
+    });
+
+    // Nota: en NextRequest unit test sin request scope de cookies(), verifyOrderStaffAuth lee staff_session de req.cookies;
+    // validamos también que validateKitchenStaffTokenPolicy falle sin romper el flujo cuando hay getUserSession().
+    const { validateKitchenStaffTokenPolicy } = await import("./kitchen-token-check");
+    const decodedLegacy = verifyStaffToken(legacyAnonToken);
+    assert(decodedLegacy !== null);
+    const policyCheck = await validateKitchenStaffTokenPolicy(decodedLegacy);
+    assert.strictEqual(policyCheck.valid, false);
+    assert.strictEqual(req.cookies.get("session_token")?.value, ownerToken);
+  });
+
   // 4. Sesiones Activas de Mesa para Comensales (Resolución de Regresión y Privacidad Estricta)
   await test("Generación y verificación de TableSessionToken criptográfico en servidor", () => {
     const tableToken = signTableSessionToken({

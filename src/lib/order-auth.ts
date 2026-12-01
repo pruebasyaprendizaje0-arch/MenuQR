@@ -95,6 +95,7 @@ export async function verifyOrderStaffAuth(
   }
 
   // Si encontramos un token de staff firmado criptográficamente:
+  let kitchenPolicyError: string | undefined;
   if (staffToken) {
     const decoded = verifyStaffToken(staffToken);
     if (decoded) {
@@ -107,20 +108,18 @@ export async function verifyOrderStaffAuth(
         };
       }
       const kitchenCheck = await validateKitchenStaffTokenPolicy(decoded);
-      if (!kitchenCheck.valid) {
+      if (kitchenCheck.valid) {
         return {
-          authorized: false,
-          error: kitchenCheck.reason || "Credencial de cocina no válida bajo acceso privado.",
-          status: 401,
+          authorized: true,
+          role: decoded.role,
+          negocioId: decoded.negocioId,
+          staffId: decoded.staffId,
+          staffNombre: decoded.staffNombre,
         };
       }
-      return {
-        authorized: true,
-        role: decoded.role,
-        negocioId: decoded.negocioId,
-        staffId: decoded.staffId,
-        staffNombre: decoded.staffNombre,
-      };
+      // Si el token de cocina ya no es válido bajo la política privada (ej. cookie vieja sin PIN),
+      // continuar al chequeo de sesión de dueño (getUserSession) para no bloquear al propietario.
+      kitchenPolicyError = kitchenCheck.reason;
     }
   }
 
@@ -178,7 +177,9 @@ export async function verifyOrderStaffAuth(
   // 4. Si no presentó credenciales válidas
   return {
     authorized: false,
-    error: "Acceso no autorizado. Inicie sesión en el panel o valide su PIN de terminal en el restaurante.",
+    error:
+      kitchenPolicyError ||
+      "Acceso no autorizado. Inicie sesión en el panel o valide su PIN de terminal en el restaurante.",
     status: 401,
   };
 }
