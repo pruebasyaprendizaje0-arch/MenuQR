@@ -60,7 +60,7 @@ export async function GET(req: NextRequest) {
 
     // EXCLUIR terminantemente el campo `pin` de los campos devueltos para evitar fuga de credenciales
     const { rows: camareros } = await pool.query(
-      `SELECT id, negocio_id, nombre, activo, created_at 
+      `SELECT id, negocio_id, nombre, COALESCE(rol, 'MESERO') AS rol, activo, created_at 
        FROM camareros 
        WHERE negocio_id = $1 AND activo = true 
        ORDER BY created_at ASC`,

@@ -5,6 +5,7 @@ import { pool, ensureDbTables } from "@/lib/db-pool";
 import { getUserSession, getSuperAdminSession } from "@/lib/auth";
 import { revalidatePath } from "next/cache";
 import { validatePinFormat, hashPin, isHashedPin } from "@/lib/security-pins";
+import { applyKitchenSecurityUpdate, type SecurityCustomLabels } from "@/lib/kitchen-security";
 
 export type StaffRole = "MESERO" | "CAJERO" | "REPARTIDOR";
 
@@ -17,14 +18,6 @@ export interface StaffMemberData {
   telefono: string | null;
   activo: boolean;
   created_at?: string;
-}
-
-interface SecurityCustomLabels {
-  kitchenPin?: string;
-  kitchenPinHash?: string | null;
-  kitchenPinRequired?: boolean;
-  waiterPinRequired?: boolean;
-  [key: string]: unknown;
 }
 
 /**
@@ -346,6 +339,7 @@ export async function saveKitchenSecurityAction(
   restaurantId: string,
   data: {
     kitchenPin?: string;
+    clearKitchenPin?: boolean;
     kitchenPinRequired?: boolean;
     waiterPinRequired?: boolean;
   }
@@ -365,36 +359,15 @@ export async function saveKitchenSecurityAction(
       } catch {}
     }
 
-    if (data.kitchenPin !== undefined) {
-      const p = data.kitchenPin.trim();
-      if (p === "") {
-        // Deshabilitar/limpiar PIN de cocina
-        delete customObj.kitchenPin;
-        customObj.kitchenPinHash = null;
-      } else {
-        const pinVal = validatePinFormat(p);
-        if (!pinVal.valid || !pinVal.cleanPin) {
-          return { success: false, error: pinVal.error || "PIN de cocina inválido." };
-        }
-        customObj.kitchenPinHash = hashPin(pinVal.cleanPin);
-        delete customObj.kitchenPin; // Eliminar cualquier vestigio en texto plano
-      }
-    }
-
-    const hasKitchenHash = Boolean(customObj.kitchenPinHash && isHashedPin(String(customObj.kitchenPinHash)));
-
-    if (data.kitchenPinRequired !== undefined) {
-      customObj.kitchenPinRequired = Boolean(data.kitchenPinRequired && hasKitchenHash);
-    }
-
-    if (data.waiterPinRequired !== undefined) {
-      customObj.waiterPinRequired = Boolean(data.waiterPinRequired);
+    const updated = applyKitchenSecurityUpdate(customObj, data);
+    if (!updated.ok || "error" in updated) {
+      return { success: false, error: "error" in updated ? updated.error : "Error al actualizar seguridad de cocina." };
     }
 
     await prisma.restaurant.update({
       where: { id: auth.restaurant.id },
       data: {
-        customLabels: JSON.stringify(customObj),
+        customLabels: JSON.stringify(updated.customObj),
       },
     });
 
@@ -405,11 +378,7 @@ export async function saveKitchenSecurityAction(
     return {
       success: true,
       message: "Configuración de seguridad y claves guardada correctamente.",
-      kitchenSecurity: {
-        kitchenPinSet: hasKitchenHash,
-        kitchenPinRequired: Boolean(customObj.kitchenPinRequired && hasKitchenHash),
-        waiterPinRequired: customObj.waiterPinRequired !== false,
-      },
+      kitchenSecurity: updated.kitchenSecurity,
     };
   } catch (err: unknown) {
     console.error("[saveKitchenSecurityAction] Error:", err);

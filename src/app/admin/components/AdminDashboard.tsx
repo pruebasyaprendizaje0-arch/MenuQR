@@ -6740,6 +6740,7 @@ export function AdminDashboard({
                             if (res && "error" in res && res.error) {
                               showAdminToast(res.error as string);
                             } else {
+                              setCategoriesList((prev) => prev.filter((c) => c.id !== cat.id));
                               showAdminToast(`¡Categoría "${cat.name}" eliminada con éxito!`);
                               startRefreshTransition(() => router.refresh());
                             }
@@ -6853,6 +6854,7 @@ export function AdminDashboard({
                                 if (res && 'error' in res && res.error) {
                                   showAdminToast(res.error as string);
                                 } else {
+                                  setCategoriesList((prev) => prev.filter((c) => c.id !== cat.id));
                                   showAdminToast(`¡Categoría "${cat.name}" eliminada con éxito!`);
                                   startRefreshTransition(() => router.refresh());
                                 }
@@ -7001,6 +7003,7 @@ export function AdminDashboard({
                               if (res && 'error' in res && res.error) {
                                 showAdminToast(res.error as string);
                               } else {
+                                setCategoriesList((prev) => prev.filter((c) => c.id !== editingCategory.id));
                                 setIsCategoryModalOpen(false);
                                 showAdminToast(`¡Categoría "${editingCategory.name}" eliminada con éxito!`);
                                 startRefreshTransition(() => router.refresh());

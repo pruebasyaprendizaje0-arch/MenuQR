@@ -1812,7 +1812,9 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
       price: item.unitPrice ?? item.dish.price,
       quantity: item.quantity,
       modifiers: item.selectedModifiers,
-      notes: item.modifiersNotes || undefined,
+      notes: (!item.selectedModifiers || item.selectedModifiers.length === 0)
+        ? (item.modifiersNotes || undefined)
+        : undefined,
     }));
 
     const fullCustomerAddress = isDeliveryOrder

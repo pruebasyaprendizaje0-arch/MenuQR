@@ -18,6 +18,7 @@ import { randomBytes, createHash } from "crypto";
 import { signKdsDispatchToken, signTableSessionToken, verifyTableSessionToken } from "@/lib/jwt";
 import { sendPasswordResetEmail } from "@/lib/email";
 import { recordSlugChange, sanitizeSlug } from "@/lib/slugs";
+import { buildItemModifierDetails } from "@/lib/order-item-modifiers";
 import { trackAnalyticsEvent } from "@/lib/analytics";
 import { saveUploadedFile } from "@/lib/storage";
 import { normalizeVerticalConfig } from "@/lib/business-labels";
@@ -3069,7 +3070,7 @@ export async function disconnectWhatsAppInstanceAction(_restaurantId: string) {
 export async function createManualSubscriptionPaymentAction(input: {
   restaurantId: string;
   amount: number;
-  method: "transferencia" | "deuna";
+  method: "transferencia" | "deuna" | "cortesia";
   reference?: string;
   receiptUrl?: string;
   notes?: string;
@@ -3080,7 +3081,12 @@ export async function createManualSubscriptionPaymentAction(input: {
     const auth = await verifyRestaurantOwnership(input.restaurantId);
     if (!auth.authorized) return { error: auth.error };
   }
-  if (!input.restaurantId || !Number.isFinite(input.amount) || input.amount <= 0) {
+  const isCortesia = input.method === "cortesia";
+  if (
+    !input.restaurantId ||
+    !Number.isFinite(input.amount) ||
+    (isCortesia ? input.amount < 0 : input.amount <= 0)
+  ) {
     return { error: "Restaurante e importe válido son obligatorios." };
   }
   const restaurant = await prismaTenant.restaurant.findUnique({ where: { id: input.restaurantId }, select: { id: true, name: true } });
@@ -3470,21 +3476,8 @@ export async function createOrderAction(data: {
         }
 
         let serverPrice = Number(dbDish.price) || 0;
-        const modifierDetails: string[] = [];
-
-        if (Array.isArray(item.modifiers) && item.modifiers.length > 0) {
-          for (const mod of item.modifiers) {
-            const extra = Math.max(0, Number(mod.extraPrice) || 0);
-            serverPrice += extra;
-            const groupPrefix = mod.groupName ? `${mod.groupName}: ` : "";
-            const priceSuffix = extra > 0 ? ` (+$${extra.toFixed(2)})` : "";
-            modifierDetails.push(`${groupPrefix}${mod.optionName}${priceSuffix}`);
-          }
-        }
-
-        if (item.notes && item.notes.trim()) {
-          modifierDetails.push(`Nota: ${item.notes.trim()}`);
-        }
+        const { extraPriceTotal, modifierDetails } = buildItemModifierDetails(item.modifiers, item.notes);
+        serverPrice += extraPriceTotal;
 
         roundSubtotal += serverPrice * item.quantity;
         const fullDishName = modifierDetails.length > 0
@@ -3845,19 +3838,8 @@ export async function createOrderAction(data: {
       if (existingEarly) {
         const candidateItems = data.items.map((it) => {
           let price = typeof it.price === "number" ? it.price : 0;
-          const modifierDetails: string[] = [];
-          if (Array.isArray(it.modifiers)) {
-            for (const mod of it.modifiers) {
-              const extra = Math.max(0, Number(mod.extraPrice) || 0);
-              price += extra;
-              const groupPrefix = mod.groupName ? `${mod.groupName}: ` : "";
-              const priceSuffix = extra > 0 ? ` (+$${extra.toFixed(2)})` : "";
-              modifierDetails.push(`${groupPrefix}${mod.optionName}${priceSuffix}`);
-            }
-          }
-          if (it.notes && it.notes.trim()) {
-            modifierDetails.push(`Nota: ${it.notes.trim()}`);
-          }
+          const { extraPriceTotal, modifierDetails } = buildItemModifierDetails(it.modifiers, it.notes);
+          price += extraPriceTotal;
           const baseName = (it.dishName || "").trim();
           const fullName = modifierDetails.length > 0 && baseName
             ? `${baseName} [${modifierDetails.join(" · ")}]`
@@ -3953,21 +3935,8 @@ export async function createOrderAction(data: {
       }
 
       let serverPrice = Number(dbDish.price) || 0;
-      const modifierDetails: string[] = [];
-
-      if (Array.isArray(item.modifiers) && item.modifiers.length > 0) {
-        for (const mod of item.modifiers) {
-          const extra = Math.max(0, Number(mod.extraPrice) || 0);
-          serverPrice += extra;
-          const groupPrefix = mod.groupName ? `${mod.groupName}: ` : "";
-          const priceSuffix = extra > 0 ? ` (+$${extra.toFixed(2)})` : "";
-          modifierDetails.push(`${groupPrefix}${mod.optionName}${priceSuffix}`);
-        }
-      }
-
-      if (item.notes && item.notes.trim()) {
-        modifierDetails.push(`Nota: ${item.notes.trim()}`);
-      }
+      const { extraPriceTotal, modifierDetails } = buildItemModifierDetails(item.modifiers, item.notes);
+      serverPrice += extraPriceTotal;
 
       calculatedSubtotal += serverPrice * item.quantity;
 

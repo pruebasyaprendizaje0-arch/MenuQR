@@ -30,6 +30,10 @@ import {
   deleteEliteTaskAction,
   superAdminToggleRestaurantModuleAction
 } from "@/lib/actions";
+import {
+  calculateSubscriptionSummary,
+  formatSubscriptionMethodLabel,
+} from "@/lib/subscription-payments";
 import { SmartLogo } from "@/components/SmartImage";
 import { 
   Building, 
@@ -393,7 +397,7 @@ export function SuperAdminDashboard({
   const [paymentRestaurantId, setPaymentRestaurantId] = useState("");
   const [paymentPlan, setPaymentPlan] = useState<"PRO" | "ELITE">("PRO");
   const [paymentAmount, setPaymentAmount] = useState("15");
-  const [paymentMethod, setPaymentMethod] = useState<"transferencia" | "deuna">("transferencia");
+  const [paymentMethod, setPaymentMethod] = useState<"transferencia" | "deuna" | "cortesia">("transferencia");
   const [paymentReference, setPaymentReference] = useState("");
   const [paymentReceiptUrl, setPaymentReceiptUrl] = useState("");
   const [paymentNotes, setPaymentNotes] = useState("");
@@ -1334,13 +1338,14 @@ export function SuperAdminDashboard({
 
             {/* Manual subscription payments & Historial de Pagos */}
             {(() => {
-              const approvedRevenue = paymentList
-                .filter((p) => p.status === "APPROVED")
-                .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+              const {
+                approvedRevenue,
+                cortesiaCount,
+                proCount,
+                eliteCount,
+              } = calculateSubscriptionSummary(paymentList);
 
               const pendingList = paymentList.filter((p) => p.status === "PENDING");
-              const proCount = paymentList.filter((p) => p.status === "APPROVED" && (p.plan === "PRO" || (!p.plan && p.amount < 20))).length;
-              const eliteCount = paymentList.filter((p) => p.status === "APPROVED" && (p.plan === "ELITE" || (!p.plan && p.amount >= 20))).length;
 
               const filteredHistory = paymentList.filter((p) => {
                 if (paymentHistoryStatus !== "ALL" && p.status !== paymentHistoryStatus) return false;
@@ -1378,6 +1383,11 @@ export function SuperAdminDashboard({
                       <span className="text-xs px-3 py-1.5 rounded-xl bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 font-bold">
                         Total Aprobado: ${approvedRevenue.toFixed(2)} USD
                       </span>
+                      {cortesiaCount > 0 && (
+                        <span className="text-xs px-2.5 py-1.5 rounded-xl bg-slate-800/80 text-slate-300 border border-slate-700 font-semibold">
+                          ({cortesiaCount} cortesías no suman)
+                        </span>
+                      )}
                       {pendingList.length > 0 && (
                         <span className="text-xs px-3 py-1.5 rounded-xl bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold animate-pulse">
                           ⚠️ {pendingList.length} Pendiente{pendingList.length > 1 ? "s" : ""}
@@ -1473,12 +1483,18 @@ export function SuperAdminDashboard({
                         <select
                           aria-label="Método del pago"
                           value={paymentMethod}
-                          onChange={(e) => setPaymentMethod(e.target.value as "transferencia" | "deuna")}
+                          onChange={(e) => setPaymentMethod(e.target.value as "transferencia" | "deuna" | "cortesia")}
                           className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white text-xs focus:border-emerald-500"
                         >
                           <option value="transferencia">Transferencia Bancaria</option>
                           <option value="deuna">Deuna (QR / Teléfono)</option>
+                          <option value="cortesia">Cortesía / Demo (sin cobro)</option>
                         </select>
+                        {paymentMethod === "cortesia" && (
+                          <p className="text-[11px] text-amber-300 mt-1">
+                            Activa el plan sin cobro real; no suma a ingresos
+                          </p>
+                        )}
                       </div>
 
                       <div>
@@ -1567,7 +1583,7 @@ export function SuperAdminDashboard({
                                 ${payment.amount.toFixed(2)} USD
                               </span>
                               <span className="text-slate-400 uppercase text-[10px] font-semibold bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                                {payment.method}
+                                {formatSubscriptionMethodLabel(payment.method)}
                               </span>
                             </div>
                             <div className="text-slate-400 flex items-center gap-2 flex-wrap">
@@ -1727,7 +1743,7 @@ export function SuperAdminDashboard({
                                     ${p.amount.toFixed(2)} USD
                                   </span>
                                   <span className="text-[10px] uppercase text-slate-400 bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800">
-                                    {p.method}
+                                    {formatSubscriptionMethodLabel(p.method)}
                                   </span>
                                 </td>
 

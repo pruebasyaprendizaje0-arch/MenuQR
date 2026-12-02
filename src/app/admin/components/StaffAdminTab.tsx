@@ -214,8 +214,9 @@ export function StaffAdminTab({ restaurant }: StaffAdminTabProps) {
     setKitchenMessage(null);
 
     try {
+      const trimmedKitchenPin = kitchenPin.trim();
       const res = await saveKitchenSecurityAction(targetRestaurantId, {
-        kitchenPin,
+        kitchenPin: trimmedKitchenPin ? trimmedKitchenPin : undefined,
         kitchenPinRequired,
         waiterPinRequired,
       });
@@ -249,6 +250,69 @@ export function StaffAdminTab({ restaurant }: StaffAdminTabProps) {
     }
   };
 
+  const handleToggleKitchenPinRequired = async () => {
+    if (!isDataReady || savingKitchen) return;
+    const nextValue = !kitchenPinRequired;
+    const trimmedKitchenPin = kitchenPin.trim();
+
+    if (nextValue && !kitchenPinSet && !trimmedKitchenPin) {
+      setKitchenMessage({
+        type: "error",
+        text: "Ingresa un nuevo PIN de cocina (4-6 dígitos) antes de activar la clave.",
+      });
+      return;
+    }
+
+    const targetRestaurantId = restaurant.id;
+    const epoch = mutationEpochRef.current;
+    setKitchenPinRequired(nextValue);
+    setSavingKitchen(true);
+    setKitchenMessage(null);
+
+    try {
+      const res = await saveKitchenSecurityAction(targetRestaurantId, {
+        kitchenPin: trimmedKitchenPin ? trimmedKitchenPin : undefined,
+        kitchenPinRequired: nextValue,
+        waiterPinRequired,
+      });
+
+      if (!mountedRef.current || epoch !== mutationEpochRef.current || targetRestaurantId !== restaurantIdRef.current) {
+        return;
+      }
+
+      if (res.success) {
+        setKitchenPinSet(Boolean(res.kitchenSecurity?.kitchenPinSet));
+        setKitchenPinRequired(Boolean(res.kitchenSecurity?.kitchenPinRequired));
+        if (trimmedKitchenPin) {
+          setKitchenPin("");
+        }
+        setKitchenMessage({
+          type: "success",
+          text: res.kitchenSecurity?.kitchenPinRequired
+            ? "PIN de cocina activado."
+            : "Acceso libre a cocina activado.",
+        });
+        setTimeout(() => {
+          if (mountedRef.current && epoch === mutationEpochRef.current && targetRestaurantId === restaurantIdRef.current) {
+            setKitchenMessage(null);
+          }
+        }, 4000);
+      } else {
+        setKitchenPinRequired(!nextValue);
+        setKitchenMessage({ type: "error", text: res.error || "Error al actualizar acceso a cocina." });
+      }
+    } catch {
+      if (mountedRef.current && epoch === mutationEpochRef.current && targetRestaurantId === restaurantIdRef.current) {
+        setKitchenPinRequired(!nextValue);
+        setKitchenMessage({ type: "error", text: "Error de conexión al guardar." });
+      }
+    } finally {
+      if (mountedRef.current && epoch === mutationEpochRef.current && targetRestaurantId === restaurantIdRef.current) {
+        setSavingKitchen(false);
+      }
+    }
+  };
+
   // Quitar clave de cocina (acceso libre)
   const handleRemoveKitchenPin = async () => {
     if (!isDataReady) {
@@ -266,7 +330,7 @@ export function StaffAdminTab({ restaurant }: StaffAdminTabProps) {
 
     try {
       const res = await saveKitchenSecurityAction(targetRestaurantId, {
-        kitchenPin: "",
+        clearKitchenPin: true,
         kitchenPinRequired: false,
         waiterPinRequired,
       });
@@ -610,7 +674,7 @@ export function StaffAdminTab({ restaurant }: StaffAdminTabProps) {
               <button
                 type="button"
                 disabled={!isDataReady || savingKitchen}
-                onClick={() => isDataReady && setKitchenPinRequired(!kitchenPinRequired)}
+                onClick={handleToggleKitchenPinRequired}
                 className={`w-12 h-6 rounded-full transition-colors relative shrink-0 p-0.5 disabled:opacity-50 disabled:cursor-not-allowed ${
                   kitchenPinRequired ? "bg-orange-500" : "bg-slate-800"
                 }`}

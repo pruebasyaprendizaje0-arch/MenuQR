@@ -12,10 +12,12 @@ import {
   Sparkles,
 } from "lucide-react";
 import { kitchenAudio } from "@/lib/kitchen-audio";
+import { getStaffRoleDisplay } from "@/lib/staff-roles";
 
 interface Camarero {
   id: string;
   nombre: string;
+  rol?: string | null;
   pin?: string;
 }
 
@@ -165,10 +167,15 @@ export function MesasPinLockScreen({
                       <span className="font-extrabold text-white text-base block group-hover:text-emerald-300 transition">
                         {cam.nombre}
                       </span>
-                      <span className="text-[11px] text-slate-500 flex items-center gap-1">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        Camarero registrado
-                      </span>
+                      {(() => {
+                        const roleInfo = getStaffRoleDisplay(cam.rol);
+                        return (
+                          <span className="text-[11px] text-slate-500 flex items-center gap-1">
+                            <span className={`w-1.5 h-1.5 rounded-full ${roleInfo.dotClass}`} />
+                            {roleInfo.label}
+                          </span>
+                        );
+                      })()}
                     </div>
                   </div>
                   <span className="text-xs font-bold text-slate-400 group-hover:text-white px-3 py-1.5 rounded-lg bg-slate-900 group-hover:bg-emerald-600 transition">

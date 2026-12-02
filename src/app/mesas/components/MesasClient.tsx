@@ -84,6 +84,7 @@ interface Negocio {
 interface Camarero {
   id: string;
   nombre: string;
+  rol?: string | null;
   pin?: string;
 }
 
