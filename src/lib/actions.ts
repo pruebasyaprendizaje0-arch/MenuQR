@@ -4870,7 +4870,7 @@ export async function getDeliveryOrdersAction(restaurantSlug: string) {
       where: {
         restaurantId: restaurant.id,
         tableName: "Domicilio",
-        status: { in: ["PENDING", "PREPARING", "IN_TRANSIT", "DELIVERED"] }
+        status: { in: ["PENDING", "PREPARING", "READY", "IN_TRANSIT", "DELIVERED"] }
       },
       orderBy: { createdAt: "desc" },
       take: 50,

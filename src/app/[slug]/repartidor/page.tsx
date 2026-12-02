@@ -127,7 +127,7 @@ export default function DeliveryDriverPanelPage({ params }: { params: Promise<{ 
 
   const filteredOrders = orders.filter((o) => {
     if (activeTab === "ACTIVE") {
-      return o.status === "PENDING" || o.status === "PREPARING";
+      return o.status === "PENDING" || o.status === "PREPARING" || o.status === "READY";
     }
     if (activeTab === "IN_TRANSIT") {
       return o.status === "IN_TRANSIT";
@@ -217,7 +217,7 @@ export default function DeliveryDriverPanelPage({ params }: { params: Promise<{ 
             }`}
           >
             <ChefHat className="h-4 w-4" />
-            <span>En Cocina ({orders.filter(o => o.status === "PENDING" || o.status === "PREPARING").length})</span>
+            <span>En Cocina ({orders.filter(o => o.status === "PENDING" || o.status === "PREPARING" || o.status === "READY").length})</span>
           </button>
           <button
             onClick={() => setActiveTab("IN_TRANSIT")}
@@ -283,12 +283,15 @@ export default function DeliveryDriverPanelPage({ params }: { params: Promise<{ 
                         ? "bg-yellow-500/20 text-yellow-300"
                         : order.status === "PREPARING"
                           ? "bg-blue-500/20 text-blue-300"
-                          : order.status === "IN_TRANSIT"
-                            ? "bg-amber-500/20 text-amber-300"
-                            : "bg-emerald-500/20 text-emerald-300"
+                          : order.status === "READY"
+                            ? "bg-emerald-500/20 text-emerald-300"
+                            : order.status === "IN_TRANSIT"
+                              ? "bg-amber-500/20 text-amber-300"
+                              : "bg-emerald-500/20 text-emerald-300"
                     }`}>
                       {order.status === "PENDING" && "Cocina - Pendiente"}
                       {order.status === "PREPARING" && "Cocina - Preparando"}
+                      {order.status === "READY" && "Listo para recoger"}
                       {order.status === "IN_TRANSIT" && "En Transporte"}
                       {(order.status === "DELIVERED" || order.status === "COMPLETED") && "Entregado"}
                     </span>
@@ -393,7 +396,7 @@ export default function DeliveryDriverPanelPage({ params }: { params: Promise<{ 
 
                   {/* Driver Actions Footer */}
                   <div className="pt-3 border-t border-slate-800/80 flex flex-wrap gap-2">
-                    {(order.status === "PENDING" || order.status === "PREPARING") && (
+                    {(order.status === "PENDING" || order.status === "PREPARING" || order.status === "READY") && (
                       <button
                         onClick={() => handleUpdateStatus(order.id, "IN_TRANSIT")}
                         disabled={isUpdating}
