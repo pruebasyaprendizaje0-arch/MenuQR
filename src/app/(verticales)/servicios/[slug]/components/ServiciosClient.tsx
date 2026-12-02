@@ -302,7 +302,7 @@ export function ServiciosClient({ technician }: { technician: TechnicianData }) 
               </button>
             </div>
 
-            <SmartExitButton fallbackUrl="/servicios" />
+            <SmartExitButton fallbackUrl="/servicios" slug={technician.slug} />
           </div>
         </div>
       </div>

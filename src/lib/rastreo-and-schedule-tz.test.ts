@@ -35,13 +35,23 @@ function runTests() {
     );
   });
 
-  test("formatCustomerPaymentDetails extrae texto legible si viene junto a metadatos internos", () => {
-    const mixed = JSON.stringify({
-      texto: "Pago móvil Deuna (Banco Pichincha)",
+  test("formatCustomerPaymentDetails extrae { text } de producción si viene junto a metadatos internos y oculta claves no reconocidas", () => {
+    const prodPayload = JSON.stringify({
+      text: "Pago móvil Deuna (Banco Pichincha)",
       exige_prepago: true,
       pago_confirmado: false,
+      pago_confirmado_por: "admin@negocio.com",
     });
-    assert.strictEqual(formatCustomerPaymentDetails(mixed), "Pago móvil Deuna (Banco Pichincha)");
+    assert.strictEqual(
+      formatCustomerPaymentDetails(prodPayload),
+      "Pago móvil Deuna (Banco Pichincha)"
+    );
+
+    const unknownKeyPayload = JSON.stringify({
+      other_internal_key: "No debe mostrarse",
+      exige_prepago: true,
+    });
+    assert.strictEqual(formatCustomerPaymentDetails(unknownKeyPayload), null);
   });
 
   test("formatCustomerPaymentDetails conserva texto legible plano, es idempotente y descarta vacíos", () => {

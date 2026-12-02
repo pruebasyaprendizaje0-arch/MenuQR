@@ -4,7 +4,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef, useTransition
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useConfirmDialog } from "@/components/ConfirmModal";
-import { getBusinessLabels, resolveBusinessVertical } from "@/lib/business-labels";
+import { getBusinessLabels, resolveBusinessVertical, resolveAdminInitialPreset } from "@/lib/business-labels";
 import { 
   logoutUserAction, 
   updateRestaurantAction, 
@@ -1176,26 +1176,15 @@ export function AdminDashboard({
     }
   })();
 
-  const isLodgingInitial = Boolean(
-    initialCustomLabels.vertical === "reservas" ||
-    initialCustomLabels.businessSubType === "RESERVAS" ||
-    /cabaña|hospedaje|glamping|hostal|hotel|lodge/i.test(restaurant.name || "")
-  );
+  const initialPreset = resolveAdminInitialPreset({
+    name: restaurant.name,
+    businessType: defaultBusinessType,
+    customLabels: (restaurant as any).customLabels,
+    isLikelyStore,
+  });
 
-  const isServiciosTecnicosInitial = Boolean(
-    initialCustomLabels.vertical === "servicios" ||
-    initialCustomLabels.businessSubType === "SERVICIOS" ||
-    initialCustomLabels.businessSubType === "TECNICO"
-  );
-
-  const initialPreset: "RESTAURANT" | "RETAIL" | "SERVICIOS" | "CITAS" | "RESERVAS" = (() => {
-    if (isLodgingInitial) return "RESERVAS";
-    if (isServiciosTecnicosInitial) return "SERVICIOS";
-    if (initialCustomLabels.vertical === "citas" || initialCustomLabels.businessSubType === "CITAS") return "CITAS";
-    if (defaultBusinessType === "SERVICES") return "CITAS";
-    if (defaultBusinessType === "RETAIL" || defaultBusinessType === "GENERAL_CATALOG" || isLikelyStore) return "RETAIL";
-    return "RESTAURANT";
-  })();
+  const isLodgingInitial = initialPreset === "RESERVAS";
+  const isServiciosTecnicosInitial = initialPreset === "SERVICIOS";
 
   const defaultDisabledModules: string[] = (() => {
     if (initialCustomLabels.disabledModules && Array.isArray(initialCustomLabels.disabledModules)) {

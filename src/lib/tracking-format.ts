@@ -21,13 +21,16 @@ export function formatCustomerPaymentDetails(raw: unknown): string | null {
     try {
       const parsed = JSON.parse(trimmed);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
         const candidate =
-          typeof (parsed as Record<string, unknown>).texto === "string"
-            ? String((parsed as Record<string, unknown>).texto).trim()
-            : typeof (parsed as Record<string, unknown>).label === "string"
-            ? String((parsed as Record<string, unknown>).label).trim()
-            : typeof (parsed as Record<string, unknown>).detalle === "string"
-            ? String((parsed as Record<string, unknown>).detalle).trim()
+          typeof obj.text === "string"
+            ? obj.text.trim()
+            : typeof obj.texto === "string"
+            ? obj.texto.trim()
+            : typeof obj.label === "string"
+            ? obj.label.trim()
+            : typeof obj.detalle === "string"
+            ? obj.detalle.trim()
             : "";
         if (
           candidate &&

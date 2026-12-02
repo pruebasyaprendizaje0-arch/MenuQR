@@ -510,3 +510,63 @@ export function normalizeVerticalConfig(input: string | null | undefined): Norma
     businessSubType: "RESTAURANT",
   };
 }
+
+export type AdminBusinessPreset = "RESTAURANT" | "RETAIL" | "SERVICIOS" | "CITAS" | "RESERVAS";
+
+/**
+ * Resuelve el preset inicial del panel Admin respetando la misma precedencia
+ * que `resolveBusinessVertical`:
+ * 1. Valor explícito guardado en `customLabels.vertical` o `customLabels.businessSubType`.
+ * 2. Heurística por nombre solo cuando NO hay vertical explícito guardado.
+ */
+export function resolveAdminInitialPreset(restaurant: {
+  name?: string | null;
+  businessType?: string | null;
+  customLabels?: unknown;
+  isLikelyStore?: boolean;
+}): AdminBusinessPreset {
+  let custom: Record<string, unknown> = {};
+  if (restaurant.customLabels) {
+    try {
+      custom =
+        typeof restaurant.customLabels === "string"
+          ? JSON.parse(restaurant.customLabels)
+          : (restaurant.customLabels as Record<string, unknown>);
+    } catch {}
+  }
+
+  const vNorm = typeof custom.vertical === "string" ? custom.vertical.trim().toLowerCase() : "";
+  const subNorm =
+    typeof custom.businessSubType === "string" ? custom.businessSubType.trim().toUpperCase() : "";
+
+  if (vNorm === "reservas" || subNorm === "RESERVAS") return "RESERVAS";
+  if (vNorm === "servicios" || subNorm === "SERVICIOS" || subNorm === "TECNICO") return "SERVICIOS";
+  if (vNorm === "citas" || subNorm === "CITAS") return "CITAS";
+  if (
+    vNorm === "retail" ||
+    vNorm === "ctalo" ||
+    vNorm === "catalogo" ||
+    subNorm === "RETAIL" ||
+    subNorm === "CATALOGO"
+  ) {
+    return "RETAIL";
+  }
+  if (
+    vNorm === "restaurante" ||
+    vNorm === "menuqr" ||
+    subNorm === "RESTAURANTE" ||
+    subNorm === "RESTAURANT"
+  ) {
+    return "RESTAURANT";
+  }
+
+  // Heurística por nombre solo cuando no hay vertical/businessSubType explícito guardado
+  if (/cabaña|cabana|hospedaje|glamping|hostal|hotel|lodge/i.test(restaurant.name || "")) {
+    return "RESERVAS";
+  }
+
+  const bt = String(restaurant.businessType || "").toUpperCase().trim();
+  if (bt === "SERVICES") return "CITAS";
+  if (bt === "RETAIL" || bt === "GENERAL_CATALOG" || restaurant.isLikelyStore) return "RETAIL";
+  return "RESTAURANT";
+}

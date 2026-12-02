@@ -927,7 +927,7 @@ export function CtaloClient({ store }: { store: StoreData }) {
               )}
             </button>
 
-            <SmartExitButton fallbackUrl="/ctalo" />
+            <SmartExitButton fallbackUrl="/ctalo" slug={store.slug} />
           </div>
         </div>
       </div>

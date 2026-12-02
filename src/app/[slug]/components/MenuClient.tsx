@@ -2620,7 +2620,7 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
           </div>
 
           <div className="flex items-center gap-2">
-            <SmartExitButton fallbackUrl="/menuqr" title="Salir / Volver a MenuQR" />
+            <SmartExitButton fallbackUrl="/menuqr" slug={restaurant.slug} title="Salir / Volver a MenuQR" />
 
             <button 
               onClick={() => setIsCartOpen(true)}

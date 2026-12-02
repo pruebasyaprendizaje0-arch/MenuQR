@@ -519,7 +519,7 @@ export function CitasClient({ business }: { business: BusinessData }) {
               </button>
             </div>
 
-            <SmartExitButton fallbackUrl="/citas" />
+            <SmartExitButton fallbackUrl="/citas" slug={business.slug} />
           </div>
         </div>
       </div>

@@ -359,7 +359,7 @@ export function ReservasClient({ property }: { property: PropertyData }) {
               </button>
             </div>
 
-            <SmartExitButton fallbackUrl="/reservas" />
+            <SmartExitButton fallbackUrl="/reservas" slug={property.slug} />
           </div>
         </div>
       </div>
