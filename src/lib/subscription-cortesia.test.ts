@@ -4,7 +4,9 @@ import net from "node:net";
 import path from "node:path";
 import {
   calculateSubscriptionSummary,
+  computeRestoredSubscriptionState,
   formatSubscriptionMethodLabel,
+  isValidSubscriptionPaymentMethod,
 } from "./subscription-payments";
 
 function test(name: string, fn: () => void) {
@@ -77,6 +79,67 @@ test("registering and approving a cortesia payment activates plan for 30 days wi
   assert.equal(summary.approvedRevenue, 0);
   assert.equal(summary.cortesiaCount, 1);
   assert.equal(summary.proCount, 1);
+});
+
+test("computeRestoredSubscriptionState restores FREE when no prior approved payments exist", () => {
+  const restored = computeRestoredSubscriptionState(
+    {
+      startsAt: new Date("2026-12-02T12:00:00.000Z"),
+      approvedAt: new Date("2026-12-02T12:00:00.000Z"),
+    },
+    []
+  );
+  assert.equal(restored.plan, "FREE");
+  assert.equal(restored.trialEndsAt, null);
+});
+
+test("computeRestoredSubscriptionState preserves prior future trial when reverting first payment", () => {
+  const priorTrial = new Date("2026-12-10T12:00:00.000Z");
+  const restored = computeRestoredSubscriptionState(
+    {
+      startsAt: priorTrial,
+      approvedAt: new Date("2026-12-02T12:00:00.000Z"),
+    },
+    []
+  );
+  assert.equal(restored.plan, "FREE");
+  assert.equal(restored.trialEndsAt?.toISOString(), priorTrial.toISOString());
+});
+
+test("computeRestoredSubscriptionState restores previous approved plan and expiresAt when available", () => {
+  const prevExpires = new Date("2026-12-20T12:00:00.000Z");
+  const restored = computeRestoredSubscriptionState(
+    {
+      startsAt: prevExpires,
+      approvedAt: new Date("2026-12-02T12:00:00.000Z"),
+    },
+    [{ plan: "ELITE", expiresAt: prevExpires }]
+  );
+  assert.equal(restored.plan, "ELITE");
+  assert.equal(restored.trialEndsAt?.toISOString(), prevExpires.toISOString());
+});
+
+test("editing method to cortesia and reverting approved payment update Total Aprobado", () => {
+  assert.equal(isValidSubscriptionPaymentMethod("cortesia"), true);
+  assert.equal(isValidSubscriptionPaymentMethod("efectivo"), false);
+
+  const payments = [
+    { status: "APPROVED", amount: 15, method: "transferencia", plan: "PRO" },
+    { status: "APPROVED", amount: 20, method: "deuna", plan: "ELITE" },
+  ];
+  assert.equal(calculateSubscriptionSummary(payments).approvedRevenue, 35);
+
+  // Editar método del primero a cortesia
+  payments[0].method = "cortesia";
+  const afterEdit = calculateSubscriptionSummary(payments);
+  assert.equal(afterEdit.approvedRevenue, 20);
+  assert.equal(afterEdit.cortesiaCount, 1);
+
+  // Revertir el segundo pago (status -> REJECTED)
+  payments[1].status = "REJECTED";
+  const afterRevert = calculateSubscriptionSummary(payments);
+  assert.equal(afterRevert.approvedRevenue, 0);
+  assert.equal(afterRevert.eliteCount, 0);
 });
 
 function isPortOpen(host: string, port: number): Promise<boolean> {

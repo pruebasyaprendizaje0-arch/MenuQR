@@ -19,6 +19,11 @@ import { signKdsDispatchToken, signTableSessionToken, verifyTableSessionToken } 
 import { sendPasswordResetEmail } from "@/lib/email";
 import { recordSlugChange, sanitizeSlug } from "@/lib/slugs";
 import { buildItemModifierDetails } from "@/lib/order-item-modifiers";
+import {
+  computeRestoredSubscriptionState,
+  isValidSubscriptionPaymentMethod,
+  type SubscriptionPaymentMethod,
+} from "@/lib/subscription-payments";
 import { trackAnalyticsEvent } from "@/lib/analytics";
 import { saveUploadedFile } from "@/lib/storage";
 import { normalizeVerticalConfig } from "@/lib/business-labels";
@@ -3150,6 +3155,113 @@ export async function rejectManualSubscriptionPaymentAction(paymentId: string, n
   await prismaTenant.manualSubscriptionPayment.update({ where: { id: paymentId }, data: { status: "REJECTED", notes: notes?.trim() || null } });
   revalidatePath("/super-admin");
   return { success: true };
+}
+
+export async function revertManualSubscriptionPaymentAction(paymentId: string, reason?: string) {
+  const isSuperAdmin = await getSuperAdminSession();
+  if (!isSuperAdmin) return { error: "No autorizado." };
+  if (!paymentId) return { error: "Pago inválido." };
+
+  try {
+    const result = await prismaTenant.$transaction(async (tx) => {
+      const payment = await tx.manualSubscriptionPayment.findUnique({ where: { id: paymentId } });
+      if (!payment) throw new Error("Pago no encontrado.");
+      if (payment.status !== "APPROVED") {
+        throw new Error("Solo se pueden revertir pagos en estado APROBADO.");
+      }
+
+      const restaurant = await tx.restaurant.findUnique({
+        where: { id: payment.restaurantId },
+        select: { id: true, slug: true },
+      });
+      if (!restaurant) throw new Error("Restaurante no encontrado.");
+
+      const remainingApproved = await tx.manualSubscriptionPayment.findMany({
+        where: {
+          restaurantId: payment.restaurantId,
+          status: "APPROVED",
+          id: { not: payment.id },
+        },
+        orderBy: [{ approvedAt: "desc" }, { createdAt: "desc" }],
+        select: { plan: true, expiresAt: true },
+      });
+
+      const restored = computeRestoredSubscriptionState(
+        { startsAt: payment.startsAt, approvedAt: payment.approvedAt },
+        remainingApproved
+      );
+
+      const revertTag = reason?.trim()
+        ? `[Revertido] ${reason.trim()}`
+        : "[Revertido por superadmin]";
+      const nextNotes = payment.notes?.trim()
+        ? `${payment.notes.trim()} · ${revertTag}`
+        : revertTag;
+
+      await tx.manualSubscriptionPayment.update({
+        where: { id: payment.id },
+        data: {
+          status: "REJECTED",
+          notes: nextNotes,
+        },
+      });
+
+      await tx.restaurant.update({
+        where: { id: restaurant.id },
+        data: {
+          plan: restored.plan,
+          trialEndsAt: restored.trialEndsAt,
+        },
+      });
+
+      return {
+        slug: restaurant.slug,
+        restoredPlan: restored.plan,
+        restoredTrialEndsAt: restored.trialEndsAt ? restored.trialEndsAt.toISOString() : null,
+        notes: nextNotes,
+      };
+    });
+
+    revalidatePath("/super-admin");
+    revalidatePath("/admin");
+    revalidatePath(`/${result.slug}`);
+    return {
+      success: true,
+      restoredPlan: result.restoredPlan,
+      restoredTrialEndsAt: result.restoredTrialEndsAt,
+      notes: result.notes,
+    };
+  } catch (err: unknown) {
+    return { error: err instanceof Error ? err.message : "Error al revertir el pago." };
+  }
+}
+
+export async function updateManualSubscriptionPaymentMethodAction(
+  paymentId: string,
+  method: SubscriptionPaymentMethod
+) {
+  const isSuperAdmin = await getSuperAdminSession();
+  if (!isSuperAdmin) return { error: "No autorizado." };
+  if (!paymentId || !isValidSubscriptionPaymentMethod(method)) {
+    return { error: "Método de pago inválido." };
+  }
+
+  const payment = await prismaTenant.manualSubscriptionPayment.findUnique({
+    where: { id: paymentId },
+    select: { id: true, status: true },
+  });
+  if (!payment) return { error: "Pago no encontrado." };
+  if (payment.status !== "APPROVED") {
+    return { error: "Solo se puede editar el método en pagos aprobados." };
+  }
+
+  await prismaTenant.manualSubscriptionPayment.update({
+    where: { id: paymentId },
+    data: { method },
+  });
+
+  revalidatePath("/super-admin");
+  return { success: true, method };
 }
 
 export async function subscribeToPremiumAction(

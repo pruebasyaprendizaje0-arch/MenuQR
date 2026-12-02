@@ -24,6 +24,8 @@ import {
   createManualSubscriptionPaymentAction,
   approveManualSubscriptionPaymentAction,
   rejectManualSubscriptionPaymentAction,
+  revertManualSubscriptionPaymentAction,
+  updateManualSubscriptionPaymentMethodAction,
   toggleRestaurantSuspensionAction,
   createEliteTaskAction,
   updateEliteTaskStatusAction,
@@ -33,6 +35,7 @@ import {
 import {
   calculateSubscriptionSummary,
   formatSubscriptionMethodLabel,
+  type SubscriptionPaymentMethod,
 } from "@/lib/subscription-payments";
 import { SmartLogo } from "@/components/SmartImage";
 import { 
@@ -394,6 +397,7 @@ export function SuperAdminDashboard({
     deunaPhone: subscriptionDeunaPhone,
   });
   const [paymentList, setPaymentList] = useState<ManualPayment[]>(manualPayments);
+  const [busyPaymentId, setBusyPaymentId] = useState<string | null>(null);
   const [paymentRestaurantId, setPaymentRestaurantId] = useState("");
   const [paymentPlan, setPaymentPlan] = useState<"PRO" | "ELITE">("PRO");
   const [paymentAmount, setPaymentAmount] = useState("15");
@@ -1742,9 +1746,37 @@ export function SuperAdminDashboard({
                                   <span className="font-mono font-bold text-white text-sm block">
                                     ${p.amount.toFixed(2)} USD
                                   </span>
-                                  <span className="text-[10px] uppercase text-slate-400 bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800">
-                                    {formatSubscriptionMethodLabel(p.method)}
-                                  </span>
+                                  {isApproved ? (
+                                    <select
+                                      aria-label={`Editar método del pago de ${p.restaurant?.name || p.id}`}
+                                      disabled={busyPaymentId === p.id}
+                                      value={p.method}
+                                      onChange={async (e) => {
+                                        const nextMethod = e.target.value as SubscriptionPaymentMethod;
+                                        setBusyPaymentId(p.id);
+                                        const res = await updateManualSubscriptionPaymentMethodAction(p.id, nextMethod);
+                                        setBusyPaymentId(null);
+                                        if (res.error) {
+                                          alert(res.error);
+                                        } else {
+                                          setPaymentList((prev) =>
+                                            prev.map((item) =>
+                                              item.id === p.id ? { ...item, method: nextMethod } : item
+                                            )
+                                          );
+                                        }
+                                      }}
+                                      className="mt-0.5 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] uppercase text-slate-200 focus:border-emerald-500 disabled:opacity-50"
+                                    >
+                                      <option value="transferencia">transferencia</option>
+                                      <option value="deuna">deuna</option>
+                                      <option value="cortesia">CORTESÍA</option>
+                                    </select>
+                                  ) : (
+                                    <span className="text-[10px] uppercase text-slate-400 bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800">
+                                      {formatSubscriptionMethodLabel(p.method)}
+                                    </span>
+                                  )}
                                 </td>
 
                                 <td className="px-4 py-3">
@@ -1783,10 +1815,46 @@ export function SuperAdminDashboard({
 
                                 <td className="px-4 py-3 text-right whitespace-nowrap">
                                   {isApproved && (
-                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                                      <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                                      Aprobado
-                                    </span>
+                                    <div className="flex items-center justify-end gap-1.5">
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                        <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                                        Aprobado
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={busyPaymentId === p.id}
+                                        onClick={async () => {
+                                          const ok = confirm(
+                                            `¿Revertir el pago aprobado de "${p.restaurant?.name || "este restaurante"}" ($${p.amount.toFixed(2)} USD)? Se excluirá del Total Aprobado y se restaurará el plan previo del restaurante.`
+                                          );
+                                          if (!ok) return;
+                                          setBusyPaymentId(p.id);
+                                          const res = await revertManualSubscriptionPaymentAction(p.id);
+                                          setBusyPaymentId(null);
+                                          if (res.error) {
+                                            alert(res.error);
+                                          } else {
+                                            setPaymentList((prev) =>
+                                              prev.map((item) =>
+                                                item.id === p.id
+                                                  ? {
+                                                      ...item,
+                                                      status: "REJECTED",
+                                                      notes: res.notes ?? item.notes,
+                                                    }
+                                                  : item
+                                              )
+                                            );
+                                            alert(
+                                              `Pago revertido. Plan restaurado a ${res.restoredPlan || "FREE"}.`
+                                            );
+                                          }
+                                        }}
+                                        className="px-2 py-1 rounded-lg bg-red-950/60 hover:bg-red-900/80 text-red-300 border border-red-800/50 font-bold text-[10px] disabled:opacity-50"
+                                      >
+                                        Revertir pago
+                                      </button>
+                                    </div>
                                   )}
                                   {isPending && (
                                     <div className="flex items-center justify-end gap-1.5">
@@ -1816,7 +1884,7 @@ export function SuperAdminDashboard({
                                   )}
                                   {isRejected && (
                                     <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-red-500/15 text-red-400 border border-red-500/30">
-                                      Rechazado
+                                      {p.notes?.includes("[Revertido") ? "Anulado / Revertido" : "Rechazado"}
                                     </span>
                                   )}
                                 </td>

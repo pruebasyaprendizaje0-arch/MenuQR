@@ -7,6 +7,22 @@ export interface SubscriptionPaymentSummaryItem {
   plan?: string | null;
 }
 
+export interface ApprovedPaymentRestoreInput {
+  startsAt?: Date | string | null;
+  approvedAt?: Date | string | null;
+}
+
+export interface RemainingApprovedPaymentItem {
+  plan?: string | null;
+  expiresAt?: Date | string | null;
+}
+
+export function isValidSubscriptionPaymentMethod(
+  method: string
+): method is SubscriptionPaymentMethod {
+  return method === "transferencia" || method === "deuna" || method === "cortesia";
+}
+
 export function formatSubscriptionMethodLabel(method: string | null | undefined): string {
   if (!method) return "";
   if (method.trim().toLowerCase() === "cortesia") {
@@ -43,5 +59,42 @@ export function calculateSubscriptionSummary(
     cortesiaCount,
     proCount,
     eliteCount,
+  };
+}
+
+/**
+ * Calcula el plan y trialEndsAt a restaurar cuando se revierte un pago APROBADO.
+ * Si existen otros pagos aprobados previos, restaura el último vigente;
+ * si no, vuelve a FREE (conservando trialEndsAt solo si ya había un trial futuro previo).
+ */
+export function computeRestoredSubscriptionState(
+  revertedPayment: ApprovedPaymentRestoreInput,
+  remainingApprovedPayments: RemainingApprovedPaymentItem[]
+): {
+  plan: "FREE" | "PRO" | "ELITE";
+  trialEndsAt: Date | null;
+} {
+  if (remainingApprovedPayments.length > 0) {
+    const latest = remainingApprovedPayments[0];
+    const plan = latest.plan === "ELITE" ? "ELITE" : "PRO";
+    const expiresAt = latest.expiresAt ? new Date(latest.expiresAt) : null;
+    return {
+      plan,
+      trialEndsAt: expiresAt && !Number.isNaN(expiresAt.getTime()) ? expiresAt : null,
+    };
+  }
+
+  const startsAt = revertedPayment.startsAt ? new Date(revertedPayment.startsAt) : null;
+  const approvedAt = revertedPayment.approvedAt ? new Date(revertedPayment.approvedAt) : null;
+  const hadPriorFutureTrial =
+    startsAt &&
+    approvedAt &&
+    !Number.isNaN(startsAt.getTime()) &&
+    !Number.isNaN(approvedAt.getTime()) &&
+    startsAt.getTime() - approvedAt.getTime() > 60_000;
+
+  return {
+    plan: "FREE",
+    trialEndsAt: hadPriorFutureTrial ? startsAt : null,
   };
 }
