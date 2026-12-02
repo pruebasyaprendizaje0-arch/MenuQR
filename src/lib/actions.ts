@@ -4705,8 +4705,34 @@ export async function getOrderTrackingAction(restaurantSlug?: string | null, que
       where: whereClause,
       orderBy: { createdAt: "desc" },
       take: 5,
-      include: {
-        items: true,
+      select: {
+        id: true,
+        orderNumber: true,
+        tableName: true,
+        customerName: true,
+        customerPhone: true,
+        customerAddress: true,
+        driverName: true,
+        driverPhone: true,
+        status: true,
+        subtotal: true,
+        iva: true,
+        serviceCharge: true,
+        tip: true,
+        deliveryCost: true,
+        total: true,
+        paymentMethod: true,
+        paymentDetails: true,
+        createdAt: true,
+        updatedAt: true,
+        items: {
+          select: {
+            id: true,
+            dishName: true,
+            price: true,
+            quantity: true,
+          },
+        },
         restaurant: {
           select: {
             id: true,
@@ -4732,7 +4758,13 @@ export async function getOrderTrackingAction(restaurantSlug?: string | null, que
       return { error: `No se encontraron pedidos con el número o teléfono "${querySearch}". Verifique la información e intente nuevamente.` };
     }
 
-    return { success: true, orders };
+    const { formatCustomerPaymentDetails } = await import("@/lib/tracking-format");
+    const sanitizedOrders = orders.map((o) => ({
+      ...o,
+      paymentDetails: formatCustomerPaymentDetails(o.paymentDetails),
+    }));
+
+    return { success: true, orders: sanitizedOrders };
   } catch (error) {
     console.error("Error fetching order tracking:", error);
     return { error: "Ocurrió un error al buscar la información del pedido." };
@@ -4766,8 +4798,10 @@ export async function getDeliveryOrdersAction(restaurantSlug: string) {
       }
     });
 
+    const { formatCustomerPaymentDetails } = await import("@/lib/tracking-format");
     const serializedOrders = orders.map((o: any) => ({
       ...o,
+      paymentDetails: formatCustomerPaymentDetails(o.paymentDetails),
       createdAt: typeof o.createdAt === "string" ? o.createdAt : o.createdAt.toISOString(),
       updatedAt: typeof o.updatedAt === "string" ? o.updatedAt : o.updatedAt.toISOString(),
       items: o.items || [],

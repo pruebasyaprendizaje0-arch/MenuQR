@@ -88,6 +88,71 @@ export function parseBlockedDates(rawJson: string | null | undefined): BlockedDa
   }
 }
 
+export const DEFAULT_BUSINESS_TIMEZONE = "America/Guayaquil";
+
+const WEEKDAY_TO_INDEX: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+function getZonedDateParts(
+  date: Date,
+  timeZone: string = DEFAULT_BUSINESS_TIMEZONE
+): {
+  year: string;
+  month: string;
+  day: string;
+  hour: number;
+  minute: number;
+  dayIndex: number;
+} {
+  try {
+    const formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      weekday: "short",
+      hourCycle: "h23",
+    });
+    const parts = formatter.formatToParts(date);
+    const map: Record<string, string> = {};
+    for (const p of parts) {
+      if (p.type !== "literal") map[p.type] = p.value;
+    }
+    const hourRaw = Number(map.hour);
+    const hour = Number.isFinite(hourRaw) ? (hourRaw === 24 ? 0 : hourRaw) : date.getHours();
+    const minuteRaw = Number(map.minute);
+    const minute = Number.isFinite(minuteRaw) ? minuteRaw : date.getMinutes();
+    const dayIndex = WEEKDAY_TO_INDEX[map.weekday] ?? date.getDay();
+
+    return {
+      year: map.year || String(date.getFullYear()),
+      month: map.month || String(date.getMonth() + 1).padStart(2, "0"),
+      day: map.day || String(date.getDate()).padStart(2, "0"),
+      hour,
+      minute,
+      dayIndex,
+    };
+  } catch {
+    return {
+      year: String(date.getFullYear()),
+      month: String(date.getMonth() + 1).padStart(2, "0"),
+      day: String(date.getDate()).padStart(2, "0"),
+      hour: date.getHours(),
+      minute: date.getMinutes(),
+      dayIndex: date.getDay(),
+    };
+  }
+}
+
 export function isRestaurantOpen(
   restaurant: {
     schedule?: string | null;
@@ -96,19 +161,16 @@ export function isRestaurantOpen(
     blockedDates?: string | null;
   },
   serviceType: "local" | "delivery" = "local",
-  customDate: Date = new Date()
+  customDate: Date = new Date(),
+  timeZone: string = DEFAULT_BUSINESS_TIMEZONE
 ): ScheduleCheckResult {
-  const now = customDate;
+  const zoned = getZonedDateParts(customDate, timeZone);
 
   // 1. Check Blocked Dates
   const blockedList = parseBlockedDates(restaurant.blockedDates);
-  // Date in YYYY-MM-DD format (local timezone)
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  const currentDateStr = `${year}-${month}-${day}`;
+  const currentDateStr = `${zoned.year}-${zoned.month}-${zoned.day}`;
 
-  const currentMinutes = now.getHours() * 60 + now.getMinutes();
+  const currentMinutes = zoned.hour * 60 + zoned.minute;
 
   for (const item of blockedList) {
     if (item.date === currentDateStr) {
@@ -143,7 +205,7 @@ export function isRestaurantOpen(
       : restaurant.localSchedule;
 
   const weeklySchedule = parseWeeklySchedule(scheduleJson);
-  const dayIndex = now.getDay(); // 0 = Sunday, 1 = Monday...
+  const dayIndex = zoned.dayIndex; // 0 = Sunday, 1 = Monday...
   const dayKey = DAY_KEYS[dayIndex];
   const dayConfig = weeklySchedule[dayKey];
 

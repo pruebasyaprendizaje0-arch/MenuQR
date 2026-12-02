@@ -4,6 +4,7 @@ import { useState, useEffect, Suspense, use } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { getOrderTrackingAction } from "@/lib/actions";
+import { formatCustomerPaymentDetails } from "@/lib/tracking-format";
 import { 
   Search, 
   ChefHat, 
@@ -429,11 +430,17 @@ function TrackingContent({ slug }: { slug: string }) {
                               ? "📱 QR / Transferencia"
                               : "💵 Efectivo contra entrega"}
                           </strong>
-                          {(order as any).paymentDetails && (
-                            <span className="block text-xs text-amber-300 font-medium mt-0.5">
-                              {(order as any).paymentDetails}
-                            </span>
-                          )}
+                          {(() => {
+                            const safePaymentDetails = formatCustomerPaymentDetails(
+                              (order as any).paymentDetails
+                            );
+                            if (!safePaymentDetails) return null;
+                            return (
+                              <span className="block text-xs text-amber-300 font-medium mt-0.5">
+                                {safePaymentDetails}
+                              </span>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>

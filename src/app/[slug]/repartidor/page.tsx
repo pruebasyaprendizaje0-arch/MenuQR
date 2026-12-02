@@ -3,6 +3,7 @@
 import { useState, useEffect, use } from "react";
 import Link from "next/link";
 import { getDeliveryOrdersAction, updateOrderStatusAction } from "@/lib/actions";
+import { formatCustomerPaymentDetails } from "@/lib/tracking-format";
 import { 
   Bike, 
   MapPin, 
@@ -371,11 +372,17 @@ export default function DeliveryDriverPanelPage({ params }: { params: Promise<{ 
                             ? "💳 QR / Ya Pagado"
                             : "💵 Efectivo (Cobrar en entrega)"}
                         </span>
-                        {(order as any).paymentDetails && (
-                          <span className="text-[10.5px] text-amber-300 font-bold block mt-0.5">
-                            {(order as any).paymentDetails}
-                          </span>
-                        )}
+                        {(() => {
+                          const safePaymentDetails = formatCustomerPaymentDetails(
+                            (order as any).paymentDetails
+                          );
+                          if (!safePaymentDetails) return null;
+                          return (
+                            <span className="text-[10.5px] text-amber-300 font-bold block mt-0.5">
+                              {safePaymentDetails}
+                            </span>
+                          );
+                        })()}
                       </div>
                       <div className="text-right">
                         <span className="text-[10px] uppercase font-black text-slate-400 block">Monto a Cobrar</span>
