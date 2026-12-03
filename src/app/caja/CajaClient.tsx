@@ -93,6 +93,7 @@ import { ReporteZTicketModal, ReporteZData } from "./components/ReporteZTicketMo
 import { resolveBusinessVertical } from "@/lib/business-labels";
 import { printThermalTicket } from "@/lib/thermal-printer";
 import { emitDatilInvoiceAction } from "@/lib/datil-actions";
+import { computeCajaChargesBreakdown } from "@/lib/caja-charges";
 
 export interface TouchDishModifierOption {
   id: string;
@@ -1779,81 +1780,27 @@ export function CajaClient({
   }, [selectedActiveOrder]);
 
   const chargesBreakdown = useMemo(() => {
-    const isTable = selectedActiveOrder
-      ? !String(selectedActiveOrder.mesa || "").toLowerCase().includes("delivery") && !String(selectedActiveOrder.mesa || "").toLowerCase().includes("llevar")
-      : saleModality === "MESA";
-
-    // Unificación global de IVA:
-    // Si el negocio tiene ivaOnTable === true ("IVA Incluido en el precio"), rige como incluido en TODOS los canales.
-    // Si el negocio tiene ivaOnTable === false ("IVA Adicional"), aplica como adicional en TODOS los canales (Mesa, Llevar, Delivery).
-    const ivaIncluded = restaurant.ivaOnTable === true
-      ? true
-      : (restaurant.ivaOnTable === false
-          ? false
-          : (isTable ? (restaurant.ivaOnTable ?? true) : (restaurant.ivaOnTakeout ?? true)));
-
-    // Unificación global de Servicio:
-    // Si el negocio tiene serviceOnTable === true ("Servicio Incluido en el precio"), rige como incluido en TODOS los canales (Mesa, Llevar, Delivery).
-    // Si el negocio tiene serviceOnTable === false ("Servicio Adicional"), se cobra adicional al subtotal.
-    const serviceIncluded = restaurant.serviceOnTable === true
-      ? true
-      : (restaurant.serviceOnTable === false
-          ? false
-          : (isTable ? (restaurant.serviceOnTable ?? true) : (restaurant.serviceOnTakeout ?? true)));
-
-    // Base amount: si sessionItems tiene items (servicios o productos añadidos en vivo), usar su suma real
-    const baseAmount = sessionItems.length > 0
-      ? itemsSubtotal
-      : (selectedActiveOrder
-          ? (selectedActiveOrder.items || []).reduce((acc, it) => acc + (Number(it.precio) || 0) * (Number(it.cantidad) || 1), 0)
-          : itemsSubtotal);
-
-    let meta: any = {};
-    if (selectedActiveOrder) {
-      try {
-        meta = typeof (selectedActiveOrder as any).metadata === "string"
-          ? JSON.parse((selectedActiveOrder as any).metadata)
-          : ((selectedActiveOrder as any).metadata || {});
-      } catch {}
-    }
-
-    const ivaRate = restaurant.ivaPercent ?? 15;
-    const serviceRate = restaurant.servicePercent ?? 10;
-
-    const isOrderItemsModified = Boolean(
-      selectedActiveOrder &&
-      sessionItems.length > 0 &&
-      Math.abs(
-        itemsSubtotal -
-          (selectedActiveOrder.items || []).reduce(
-            (acc, it) => acc + (Number(it.precio) || 0) * (Number(it.cantidad) || 1),
-            0
-          )
-      ) > 0.01
-    );
-
-    const baseCents = Math.round(baseAmount * 100);
-    const iva = (!isOrderItemsModified && typeof meta?.iva === "number" && meta.iva > 0)
-      ? meta.iva
-      : (!ivaIncluded && ivaRate > 0 ? Math.round(baseCents * (ivaRate / 100)) / 100 : 0);
-
-    const isTableSale = isTable;
-
-    const service = (!isOrderItemsModified && typeof meta?.service_charge === "number" && meta.service_charge > 0)
-      ? meta.service_charge
-      : (isTableSale && !serviceIncluded && serviceRate > 0 ? Math.round(baseCents * (serviceRate / 100)) / 100 : 0);
-
-    const effectiveDelivery = selectedActiveOrder
-      ? selectedOrderDeliveryCost
-      : (saleModality === "DOMICILIO" ? (Number(saleDeliveryCost) || 0) : 0);
-
+    const res = computeCajaChargesBreakdown({
+      selectedOrder: selectedActiveOrder,
+      saleModality,
+      ivaOnTable: restaurant.ivaOnTable,
+      ivaOnTakeout: restaurant.ivaOnTakeout,
+      serviceOnTable: restaurant.serviceOnTable,
+      serviceOnTakeout: restaurant.serviceOnTakeout,
+      ivaPercent: restaurant.ivaPercent,
+      servicePercent: restaurant.servicePercent,
+      itemsSubtotal,
+      sessionItemsCount: sessionItems.length,
+      selectedOrderDeliveryCost,
+      saleDeliveryCost: Number(saleDeliveryCost) || 0,
+    });
     return {
-      subtotal: baseAmount,
-      iva,
-      service,
-      deliveryCost: effectiveDelivery,
-      ivaRate,
-      serviceRate,
+      subtotal: res.subtotal,
+      iva: res.iva,
+      service: res.service,
+      deliveryCost: res.deliveryCost,
+      ivaRate: res.ivaRate,
+      serviceRate: res.serviceRate,
     };
   }, [selectedActiveOrder, saleModality, restaurant, itemsSubtotal, selectedOrderDeliveryCost, saleDeliveryCost, sessionItems]);
 
