@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useConfirmDialog } from "@/components/ConfirmModal";
 import { getBusinessLabels, resolveBusinessVertical, resolveAdminInitialPreset } from "@/lib/business-labels";
+import { appendSeoKeyword, getSuggestedSeoKeywords } from "@/lib/seo-keyword-suggestions";
 import { 
   logoutUserAction, 
   updateRestaurantAction, 
@@ -328,6 +329,7 @@ type Restaurant = {
   seoDescription?: string | null;
   seoKeywords?: string | null;
   seoImage?: string | null;
+  customFaq?: string | null;
   categories: Category[];
   suppliers?: any[];
   orders: Order[];
@@ -2738,6 +2740,11 @@ export function AdminDashboard({
   useEffect(() => {
     setCategoriesList([...(restaurant.categories || [])].sort((a, b) => a.order - b.order));
   }, [restaurant.categories]);
+
+  const [seoKeywordsInput, setSeoKeywordsInput] = useState<string>(restaurant.seoKeywords || "");
+  useEffect(() => {
+    setSeoKeywordsInput(restaurant.seoKeywords || "");
+  }, [restaurant.id, restaurant.seoKeywords]);
 
   const handleMoveCategory = async (categoryId: string, direction: "up" | "down") => {
     const currentIndex = categoriesList.findIndex(c => c.id === categoryId);
@@ -6276,15 +6283,47 @@ export function AdminDashboard({
                       className="w-full bg-slate-950 border border-slate-850 focus:border-red-500 block px-4 py-3 rounded-xl text-white focus:outline-none focus:ring-1 focus:ring-red-500"
                     />
                   </div>
-                  <div className="md:col-span-2">
-                    <label className="block text-sm font-medium text-slate-300 mb-2">Palabras Clave (Keywords)</label>
+                  <div className="md:col-span-2 space-y-2.5">
+                    <label className="block text-sm font-medium text-slate-300">Palabras Clave (Keywords)</label>
                     <input
                       type="text"
                       name="seoKeywords"
-                      defaultValue={restaurant.seoKeywords || ""}
+                      value={seoKeywordsInput}
+                      onChange={(e) => setSeoKeywordsInput(e.target.value)}
                       placeholder="Ej: empanadas montanita, comida montanita, menu digital ecuador"
                       className="w-full bg-slate-950 border border-slate-850 focus:border-red-500 block px-4 py-3 rounded-xl text-white focus:outline-none focus:ring-1 focus:ring-red-500"
                     />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-slate-400 mr-1">Sugeridas para tu vertical:</span>
+                      {getSuggestedSeoKeywords(
+                        resolveBusinessVertical(restaurant),
+                        restaurant.city || restaurant.sector || "Ecuador"
+                      ).map((kw) => (
+                        <button
+                          key={kw}
+                          type="button"
+                          onClick={() => setSeoKeywordsInput((prev) => appendSeoKeyword(prev, kw))}
+                          className="text-[11px] px-2.5 py-1 rounded-full bg-slate-800/80 hover:bg-amber-500/20 text-slate-300 hover:text-amber-300 border border-slate-700 hover:border-amber-500/40 transition"
+                        >
+                          + {kw}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="md:col-span-2 space-y-2">
+                    <label className="block text-sm font-medium text-slate-300">
+                      Preguntas Frecuentes (FAQ para SEO/IA)
+                    </label>
+                    <textarea
+                      name="customFaq"
+                      rows={4}
+                      defaultValue={restaurant.customFaq || ""}
+                      placeholder={"¿Tienen opciones sin gluten? | Sí, preparamos platos bajo pedido.\n¿Aceptan pagos con tarjeta o transferencia? | Aceptamos efectivo, transferencia y Deuna."}
+                      className="w-full bg-slate-950 border border-slate-850 focus:border-red-500 block px-4 py-3 rounded-xl text-white text-sm focus:outline-none focus:ring-1 focus:ring-red-500"
+                    />
+                    <p className="text-[11px] text-slate-400">
+                      Formato: una pregunta y respuesta por línea separadas con <code className="text-amber-300">|</code> (ej. <code className="text-slate-300">¿Hacen entregas? | Sí, en todo Olón.</code>) o arreglo JSON <code className="text-slate-300">[&#123;&quot;question&quot;:&quot;...&quot;,&quot;answer&quot;:&quot;...&quot;&#125;]</code>.
+                    </p>
                   </div>
                 </div>
               </div>

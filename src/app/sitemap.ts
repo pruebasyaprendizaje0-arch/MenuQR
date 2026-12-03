@@ -2,6 +2,8 @@ import { MetadataRoute } from "next";
 import { prismaTenant } from "@/lib/db";
 import { getBaseUrl, normalizeSlug, resolvePublicImageUrl } from "@/lib/seo";
 import { ecuadorData } from "@/lib/ecuador";
+import { resolveBusinessVertical } from "@/lib/business-labels";
+import { getAllBlogPosts } from "@/lib/blog-posts";
 
 export const dynamic = 'force-dynamic';
 
@@ -38,6 +40,24 @@ export default async function sitemap(): Promise<any> {
       changeFrequency: "weekly",
       priority: 0.85,
     },
+    {
+      url: `${baseUrl}/ctalo`,
+      lastModified: new Date(),
+      changeFrequency: "daily",
+      priority: 0.9,
+    },
+    {
+      url: `${baseUrl}/blog`,
+      lastModified: new Date(),
+      changeFrequency: "weekly",
+      priority: 0.85,
+    },
+    ...getAllBlogPosts().map((post) => ({
+      url: `${baseUrl}/blog/${post.slug}`,
+      lastModified: new Date(post.updatedAt),
+      changeFrequency: "weekly" as const,
+      priority: 0.8,
+    })),
     {
       url: `${baseUrl}/faq`,
       lastModified: new Date(),
@@ -78,6 +98,9 @@ export default async function sitemap(): Promise<any> {
       },
       select: {
         slug: true,
+        name: true,
+        customLabels: true,
+        businessType: true,
         province: true,
         city: true,
         locality: true,
@@ -166,6 +189,18 @@ export default async function sitemap(): Promise<any> {
       const cover = resolvePublicImageUrl(r.coverUrl);
       if (logo) images.push(logo);
       if (cover) images.push(cover);
+
+      const vertical = resolveBusinessVertical(r);
+      if (vertical === "retail") {
+        restaurantRoutes.push({
+          url: `${baseUrl}/ctalo/${r.slug}`,
+          lastModified: r.updatedAt,
+          changeFrequency: "daily",
+          priority: 0.9,
+          images: images.length > 0 ? images : undefined,
+        });
+        return;
+      }
 
       restaurantRoutes.push({
         url: `${baseUrl}/${r.slug}`,

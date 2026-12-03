@@ -284,6 +284,57 @@ export function resolveRestaurantLocation(restaurant: RestaurantMinimalData): Re
   };
 }
 
+export function parseCustomFaq(
+  raw: string | unknown[] | null | undefined
+): Array<{ question: string; answer: string }> {
+  if (!raw) return [];
+
+  if (Array.isArray(raw)) {
+    return raw
+      .map((item: any) => ({
+        question: String(item?.question || item?.q || "").trim(),
+        answer: String(item?.answer || item?.a || "").trim(),
+      }))
+      .filter((item) => item.question.length > 0 && item.answer.length > 0);
+  }
+
+  if (typeof raw !== "string") return [];
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parseCustomFaq(parsed);
+      }
+    } catch {
+      // Fall back to line-by-line parsing if JSON is malformed
+    }
+  }
+
+  return trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const pipeParts = line.split("|");
+      if (pipeParts.length >= 2) {
+        const question = pipeParts[0].trim().replace(/^P:\s*/i, "").trim();
+        const answer = pipeParts.slice(1).join("|").trim().replace(/^R:\s*/i, "").trim();
+        return { question, answer };
+      }
+      const qMarkParts = line.split(/\?\s*[-–:]\s*/);
+      if (qMarkParts.length >= 2) {
+        const question = `${qMarkParts[0].trim()}?`;
+        const answer = qMarkParts.slice(1).join(" - ").trim();
+        return { question, answer };
+      }
+      return { question: "", answer: "" };
+    })
+    .filter((item) => item.question.length > 0 && item.answer.length > 0);
+}
+
 export function generateRestaurantFaqs(restaurant: RestaurantMinimalData) {
   const { addressLocality } = resolveRestaurantLocation(restaurant);
   const faqs = [
@@ -313,15 +364,9 @@ export function generateRestaurantFaqs(restaurant: RestaurantMinimalData) {
     },
   ];
 
-  if (restaurant.customFaq) {
-    try {
-      const custom = typeof restaurant.customFaq === "string" ? JSON.parse(restaurant.customFaq) : restaurant.customFaq;
-      if (Array.isArray(custom)) {
-        faqs.push(...custom);
-      }
-    } catch {
-      // Ignore JSON parse errors cleanly
-    }
+  const parsedCustom = parseCustomFaq(restaurant.customFaq);
+  if (parsedCustom.length > 0) {
+    faqs.push(...parsedCustom);
   }
 
   return faqs;
