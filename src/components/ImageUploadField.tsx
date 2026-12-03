@@ -19,6 +19,9 @@ export interface ImageUploadFieldProps {
   imageAlt?: string;
   accent?: "amber" | "orange";
   extraControls?: React.ReactNode;
+  onFileCompressed?: (
+    file: File
+  ) => Promise<{ url?: string; error?: string } | void>;
 }
 
 export function ImageUploadField({
@@ -36,6 +39,7 @@ export function ImageUploadField({
   imageAlt = "Vista previa",
   accent = "amber",
   extraControls,
+  onFileCompressed,
 }: ImageUploadFieldProps) {
   const formFileInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
@@ -63,6 +67,25 @@ export function ImageUploadField({
 
     try {
       const compressed = await compressImageToWebP(rawFile, maxDimension, quality);
+      if (onFileCompressed) {
+        const uploadRes = await onFileCompressed(compressed);
+        if (uploadRes && uploadRes.error) {
+          throw new Error(uploadRes.error);
+        }
+        if (localPreviewUrl && localPreviewUrl.startsWith("blob:")) {
+          URL.revokeObjectURL(localPreviewUrl);
+        }
+        setLocalPreviewUrl(null);
+        if (formFileInputRef.current) formFileInputRef.current.value = "";
+        setSelectedFileName(compressed.name);
+        setSelectedFileSizeKb(Math.max(1, Math.round(compressed.size / 1024)));
+        setPreviewError(false);
+        if (uploadRes && uploadRes.url) {
+          onUrlChange(uploadRes.url);
+        }
+        return;
+      }
+
       if (!formFileInputRef.current || typeof DataTransfer === "undefined") {
         throw new Error("Tu navegador no soporta preparar el archivo comprimido para envío.");
       }

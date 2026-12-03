@@ -292,11 +292,11 @@ export default async function RestaurantMenuPage({ params: paramsPromise }: Page
             </div>
             <div className="space-y-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400 bg-amber-500/10 px-3 py-1 rounded-full border border-amber-500/20">
-                Pausa Administrativa
+                Servicio temporalmente no disponible
               </span>
               <h1 className="text-2xl font-extrabold tracking-tight text-white">{restaurant.name}</h1>
               <p className="text-slate-400 text-sm leading-relaxed">
-                Este menú digital se encuentra temporalmente en pausa por actualización comercial o administrativa.
+                Este servicio se encuentra temporalmente no disponible. Por favor intenta más tarde.
               </p>
             </div>
             <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 text-xs text-slate-400">

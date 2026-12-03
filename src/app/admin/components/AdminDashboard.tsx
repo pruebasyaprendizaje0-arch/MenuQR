@@ -8011,126 +8011,59 @@ export function AdminDashboard({
                           )}
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-start">
-                          <div className="sm:col-span-2 space-y-2">
-                            <input
-                              type="text"
-                              value={
-                                dishImageSlotTab === 0
-                                  ? dishImageUrl1
-                                  : dishImageSlotTab === 1
-                                  ? dishImageUrl2
-                                  : dishImageUrl3
-                              }
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                if (dishImageSlotTab === 0) {
-                                  setDishImageUrl1(val);
-                                  setDishImage1Error(false);
-                                } else if (dishImageSlotTab === 1) {
-                                  setDishImageUrl2(val);
-                                  setDishImage2Error(false);
-                                } else {
-                                  setDishImageUrl3(val);
-                                  setDishImage3Error(false);
-                                }
-                              }}
-                              placeholder={
-                                dishImageSlotTab === 0
-                                  ? "https://i.postimg.cc/xxxxx/frente.webp"
-                                  : dishImageSlotTab === 1
-                                  ? "https://i.postimg.cc/xxxxx/espalda.webp"
-                                  : "https://i.postimg.cc/xxxxx/detalle.webp"
-                              }
-                              className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500 block px-4 py-2.5 rounded-xl text-white text-xs focus:outline-none"
-                            />
-                            <div className="flex flex-wrap items-center gap-2">
-                              <button
-                                type="button"
-                                disabled={uploadingDishSlot !== null}
-                                onClick={() => {
-                                  setDishSlotUploadError(null);
-                                  dishSlotFileInputRef.current?.click();
-                                }}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-bold transition disabled:opacity-50 cursor-pointer"
-                              >
-                                <Upload className="h-3.5 w-3.5" />
-                                {uploadingDishSlot === dishImageSlotTab
-                                  ? "Comprimiendo y subiendo..."
-                                  : `Subir archivo para Foto ${dishImageSlotTab + 1} (WebP)`}
-                              </button>
-                              <span className="text-[10px] text-slate-400">
-                                Guarda en /uploads/ y entra en el respaldo ZIP
-                              </span>
-                            </div>
-                            {dishSlotUploadError && (
-                              <p className="text-[11px] text-red-400 font-semibold">
-                                ⚠️ {dishSlotUploadError}
-                              </p>
-                            )}
-                            {renderExternalUrlNotice(
-                              dishImageSlotTab === 0
-                                ? dishImageUrl1
-                                : dishImageSlotTab === 1
-                                ? dishImageUrl2
-                                : dishImageUrl3
-                            )}
-                            <p className="text-[10px] text-slate-400">
-                              {dishImageSlotTab === 0 && "Esta foto se mostrará como imagen principal en el menú y catálogo digital."}
-                              {dishImageSlotTab === 1 && "En tiendas y ropa, se mostrará al colocar el cursor sobre el producto o en la galería."}
-                              {dishImageSlotTab === 2 && "Foto complementaria para mostrar costuras, etiquetas, empaque o detalle."}
-                            </p>
-                          </div>
-
-                          <div>
-                            <div className="h-24 bg-slate-950 border border-slate-800 rounded-xl flex items-center justify-center p-1.5 overflow-hidden relative">
-                              {(() => {
-                                const currentUrl =
-                                  dishImageSlotTab === 0
-                                    ? dishImageUrl1
-                                    : dishImageSlotTab === 1
-                                    ? dishImageUrl2
-                                    : dishImageUrl3;
-                                const currentError =
-                                  dishImageSlotTab === 0
-                                    ? dishImage1Error
-                                    : dishImageSlotTab === 1
-                                    ? dishImage2Error
-                                    : dishImage3Error;
-                                const setError =
-                                  dishImageSlotTab === 0
-                                    ? setDishImage1Error
-                                    : dishImageSlotTab === 1
-                                    ? setDishImage2Error
-                                    : setDishImage3Error;
-
-                                if (currentUrl && currentUrl.trim() !== "") {
-                                  if (!currentError) {
-                                    return (
-                                      <img
-                                        src={currentUrl.trim()}
-                                        alt={`Vista previa ranura ${dishImageSlotTab + 1}`}
-                                        onError={() => setError(true)}
-                                        className="w-full h-full object-cover rounded-lg shadow"
-                                      />
-                                    );
-                                  }
-                                  return (
-                                    <div className="text-center p-1">
-                                      <p className="text-[10px] text-red-400 font-semibold">⚠️ No cargó</p>
-                                      <p className="text-[9px] text-slate-400">Verifica la URL</p>
-                                    </div>
-                                  );
-                                }
-                                return (
-                                  <span className="text-[11px] text-slate-500 italic">
-                                    Ranura {dishImageSlotTab + 1} vacía
-                                  </span>
-                                );
-                              })()}
-                            </div>
-                          </div>
-                        </div>
+                        <ImageUploadField
+                          key={`dish-slot-${dishImageSlotTab}`}
+                          fieldName={`dishSlotFile_${dishImageSlotTab}`}
+                          urlFieldName={`dishSlotUrl_${dishImageSlotTab}`}
+                          label={`Subir o pegar URL de Foto ${dishImageSlotTab + 1}`}
+                          urlValue={
+                            dishImageSlotTab === 0
+                              ? dishImageUrl1
+                              : dishImageSlotTab === 1
+                              ? dishImageUrl2
+                              : dishImageUrl3
+                          }
+                          onUrlChange={(val) => {
+                            if (dishImageSlotTab === 0) {
+                              setDishImageUrl1(val);
+                              setDishImage1Error(false);
+                            } else if (dishImageSlotTab === 1) {
+                              setDishImageUrl2(val);
+                              setDishImage2Error(false);
+                            } else {
+                              setDishImageUrl3(val);
+                              setDishImage3Error(false);
+                            }
+                          }}
+                          onFileCompressed={async (compressedFile) => {
+                            const fd = new FormData();
+                            fd.append("dishFile", compressedFile);
+                            const res = await uploadDishSlotImageAction(restaurant.id, fd);
+                            if (res.error || !res.url) {
+                              return { error: res.error || "No se pudo subir la imagen." };
+                            }
+                            return { url: res.url };
+                          }}
+                          maxDimension={1200}
+                          quality={0.82}
+                          urlPlaceholder={
+                            dishImageSlotTab === 0
+                              ? "https://i.postimg.cc/xxxxx/frente.webp o /uploads/..."
+                              : dishImageSlotTab === 1
+                              ? "https://i.postimg.cc/xxxxx/espalda.webp o /uploads/..."
+                              : "https://i.postimg.cc/xxxxx/detalle.webp o /uploads/..."
+                          }
+                          helperText={
+                            dishImageSlotTab === 0
+                              ? "Esta foto se mostrará como imagen principal en el menú y catálogo digital."
+                              : dishImageSlotTab === 1
+                              ? "En tiendas y ropa, se mostrará al colocar el cursor sobre el producto o en la galería."
+                              : "Foto complementaria para mostrar costuras, etiquetas, empaque o detalle."
+                          }
+                          previewTitle={`Vista Previa Ranura ${dishImageSlotTab + 1}`}
+                          emptyPreviewText={`Ranura ${dishImageSlotTab + 1} vacía`}
+                          imageAlt={`Vista previa ranura ${dishImageSlotTab + 1}`}
+                        />
                       </div>
 
                       {/* Tira de miniaturas de las 3 ranuras simultáneas */}
@@ -8173,18 +8106,11 @@ export function AdminDashboard({
                         </div>
                       </div>
 
-                      {/* Inputs ocultos para persistencia del formulario */}
+                      {/* Input oculto para persistencia del formulario */}
                       <input
                         type="hidden"
                         name="imageUrl"
                         value={serializeDishImages([dishImageUrl1, dishImageUrl2, dishImageUrl3]) || ""}
-                      />
-                      <input
-                        ref={dishSlotFileInputRef}
-                        type="file"
-                        accept="image/*"
-                        onChange={handleUploadDishSlotFile}
-                        className="hidden"
                       />
                     </div>
 
