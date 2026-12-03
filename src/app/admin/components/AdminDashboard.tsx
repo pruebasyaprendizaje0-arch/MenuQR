@@ -16,6 +16,7 @@ import {
   reorderCategoriesAction,
   createDishAction, 
   updateDishAction, 
+  uploadDishSlotImageAction,
   deleteDishAction, 
   toggleDishAvailabilityAction, 
   quickUpdateDishStockAction, 
@@ -143,7 +144,7 @@ import { ModifiersAdminTab } from "./ModifiersAdminTab";
 import OrderTicketModal, { formatOrderPaymentMethod, resolveOrderChannel } from "./OrderTicketModal";
 import StaffAdminTab from "./StaffAdminTab";
 import SalesAnalyticsDashboard from "./SalesAnalyticsDashboard";
-import { DailyMenuBoard } from "./DailyMenuBoard";
+import { DailyMenuBoard, compressImageToWebP } from "./DailyMenuBoard";
 import { getSuggestedDishIdsAction, toggleSuggestedDishAction } from "@/lib/suggested-dishes-actions";
 import { generateTableToken, buildTableQrUrl } from "@/lib/table-token";
 import DatilConfigTab from "./DatilConfigTab";
@@ -2798,6 +2799,61 @@ export function AdminDashboard({
   const [dishImage2Error, setDishImage2Error] = useState(false);
   const [dishImage3Error, setDishImage3Error] = useState(false);
   const [dishImageSlotTab, setDishImageSlotTab] = useState<0 | 1 | 2>(0);
+  const [uploadingDishSlot, setUploadingDishSlot] = useState<0 | 1 | 2 | null>(null);
+  const [dishSlotUploadError, setDishSlotUploadError] = useState<string | null>(null);
+  const dishSlotFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isExternalImageUrl = (url?: string | null) => {
+    const trimmed = (url || "").trim();
+    return trimmed.length > 0 && !trimmed.startsWith("/uploads/");
+  };
+
+  const renderExternalUrlNotice = (url?: string | null) => {
+    if (!isExternalImageUrl(url)) return null;
+    return (
+      <p className="text-[11px] text-amber-300 bg-amber-950/35 border border-amber-500/30 rounded-lg px-2.5 py-1.5 leading-snug">
+        Esta foto queda fuera del servidor y NO entra en el respaldo ZIP. Sube el archivo para incluirla en el respaldo.
+      </p>
+    );
+  };
+
+  const handleUploadDishSlotFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const rawFile = e.target.files?.[0];
+    e.target.value = "";
+    if (!rawFile) return;
+
+    const targetSlot = dishImageSlotTab;
+    setDishSlotUploadError(null);
+    setUploadingDishSlot(targetSlot);
+
+    try {
+      const compressed = await compressImageToWebP(rawFile, 1200, 0.82);
+      const fd = new FormData();
+      fd.append("dishFile", compressed);
+      const res = await uploadDishSlotImageAction(restaurant.id, fd);
+      if (res.error || !res.url) {
+        setDishSlotUploadError(res.error || "No se pudo subir la imagen.");
+        return;
+      }
+
+      if (targetSlot === 0) {
+        setDishImageUrl1(res.url);
+        setDishImage1Error(false);
+      } else if (targetSlot === 1) {
+        setDishImageUrl2(res.url);
+        setDishImage2Error(false);
+      } else {
+        setDishImageUrl3(res.url);
+        setDishImage3Error(false);
+      }
+    } catch (err: unknown) {
+      setDishSlotUploadError(
+        err instanceof Error ? err.message : "No se pudo procesar o subir la imagen."
+      );
+    } finally {
+      setUploadingDishSlot(null);
+    }
+  };
   const [dishSuggested, setDishSuggested] = useState(false);
   const [dishTrackStock, setDishTrackStock] = useState(false);
   const [dishStock, setDishStock] = useState("10");
@@ -5642,6 +5698,7 @@ export function AdminDashboard({
                         placeholder="https://i.postimg.cc/xxxxx/logo.webp o /uploads/..."
                         className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500 block px-4 py-2.5 rounded-xl text-white text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
                       />
+                      {renderExternalUrlNotice(logoUrlInput)}
                     </div>
                     <p className="text-[11px] text-slate-400 leading-snug">
                       El logo oficial aparecerá en la cabecera, ficha comercial y buscador.
@@ -5743,6 +5800,7 @@ export function AdminDashboard({
                         placeholder="https://i.postimg.cc/xxxxx/portada.webp o /uploads/..."
                         className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500 block px-4 py-2.5 rounded-xl text-white text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
                       />
+                      {renderExternalUrlNotice(coverUrlInput)}
                     </div>
                     <p className="text-[11px] text-slate-400 leading-snug">
                       El banner se mostrará como fondo de cabecera y en la presentación destacada del perfil comercial.
@@ -5979,6 +6037,7 @@ export function AdminDashboard({
                         placeholder="https://i.postimg.cc/xxxxx/qr.webp o /uploads/..."
                         className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500 block px-4 py-2.5 rounded-xl text-white text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
                       />
+                      {renderExternalUrlNotice(paymentQrUrlInput)}
                     </div>
 
                     <div className="space-y-1 pt-1">
@@ -6123,6 +6182,7 @@ export function AdminDashboard({
                         placeholder="https://i.postimg.cc/xxxxx/payphone-qr.webp o /uploads/..."
                         className="w-full bg-slate-950 border border-slate-800 focus:border-orange-500 block px-4 py-2.5 rounded-xl text-white text-xs focus:outline-none focus:ring-1 focus:ring-orange-500"
                       />
+                      {renderExternalUrlNotice(payphoneQrUrlInput)}
                     </div>
                   </div>
 
@@ -8271,6 +8331,37 @@ export function AdminDashboard({
                               }
                               className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500 block px-4 py-2.5 rounded-xl text-white text-xs focus:outline-none"
                             />
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={uploadingDishSlot !== null}
+                                onClick={() => {
+                                  setDishSlotUploadError(null);
+                                  dishSlotFileInputRef.current?.click();
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+                              >
+                                <Upload className="h-3.5 w-3.5" />
+                                {uploadingDishSlot === dishImageSlotTab
+                                  ? "Comprimiendo y subiendo..."
+                                  : `Subir archivo para Foto ${dishImageSlotTab + 1} (WebP)`}
+                              </button>
+                              <span className="text-[10px] text-slate-400">
+                                Guarda en /uploads/ y entra en el respaldo ZIP
+                              </span>
+                            </div>
+                            {dishSlotUploadError && (
+                              <p className="text-[11px] text-red-400 font-semibold">
+                                ⚠️ {dishSlotUploadError}
+                              </p>
+                            )}
+                            {renderExternalUrlNotice(
+                              dishImageSlotTab === 0
+                                ? dishImageUrl1
+                                : dishImageSlotTab === 1
+                                ? dishImageUrl2
+                                : dishImageUrl3
+                            )}
                             <p className="text-[10px] text-slate-400">
                               {dishImageSlotTab === 0 && "Esta foto se mostrará como imagen principal en el menú y catálogo digital."}
                               {dishImageSlotTab === 1 && "En tiendas y ropa, se mostrará al colocar el cursor sobre el producto o en la galería."}
@@ -8376,9 +8467,10 @@ export function AdminDashboard({
                         value={serializeDishImages([dishImageUrl1, dishImageUrl2, dishImageUrl3]) || ""}
                       />
                       <input
+                        ref={dishSlotFileInputRef}
                         type="file"
-                        name="dishFile"
                         accept="image/*"
+                        onChange={handleUploadDishSlotFile}
                         className="hidden"
                       />
                     </div>

@@ -3,6 +3,7 @@ import * as XLSX from "xlsx";
 import { 
   extractDishRow, 
   parsePriceValue, 
+  parseStrictPriceValue,
   normalizeKey, 
   fixMojibake 
 } from "./batch-dishes-parser";
@@ -104,6 +105,17 @@ function runTests() {
   assert.strictEqual(invExtracted.supplierName, "Mariscos del Pacífico");
   assert.strictEqual(invExtracted.barcode, "EMP-CAM-01");
   console.log("✅ [PASS] Extracción de Costo de Compra, Proveedor Habitual, Stock y Códigos");
+
+  // 5. Precio negativo o inválido debe marcar error y no pasar como $0
+  assert.strictEqual(parseStrictPriceValue("-3.00").valid, false, "-3.00 must be invalid");
+  assert.strictEqual(parseStrictPriceValue("$-3.00").valid, false, "$-3.00 must be invalid");
+  assert.strictEqual(parseStrictPriceValue("abc").valid, false, "abc must be invalid");
+  assert.strictEqual(parseStrictPriceValue("12.50").valid, true, "12.50 must be valid");
+  const negRow = extractDishRow({ Nombre: "Ceviche", Precio: "-3.00" });
+  assert.ok(negRow.priceError, "Negative price row must expose priceError");
+  const badRow = extractDishRow({ Nombre: "Jugo", Precio: "gratis" });
+  assert.ok(badRow.priceError, "Non-numeric price row must expose priceError");
+  console.log("✅ [PASS] Rechazo de precios negativos e inválidos en importación por lotes");
 
   console.log("=================================================");
   console.log("🎉 TODAS LAS PRUEBAS PASARON EXITOSAMENTE (100%)");

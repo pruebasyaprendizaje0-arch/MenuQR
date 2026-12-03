@@ -1126,6 +1126,27 @@ export async function reorderCategoriesAction(restaurantId: string, orderedCateg
 }
 
 // Dish Actions
+export async function uploadDishSlotImageAction(restaurantId: string, formData: FormData) {
+  await refreshUserSession();
+  const auth = await verifyRestaurantOwnership(restaurantId);
+  if (!auth.authorized) return { error: auth.error };
+
+  const dishFile = formData.get("dishFile") as File | null;
+  if (!dishFile || dishFile.size <= 0) {
+    return { error: "Selecciona una imagen válida para subir." };
+  }
+
+  const uploadedImage = await saveUploadedFile(dishFile);
+  if (!uploadedImage) {
+    return {
+      error:
+        "No se pudo guardar la imagen subida. Verifica que sea JPG, PNG, WebP o GIF válida (máx. 5 MB).",
+    };
+  }
+
+  return { success: true, url: uploadedImage };
+}
+
 export async function createDishAction(categoryId: string, formData: FormData) {
   await refreshUserSession();
   const category = await prisma.category.findUnique({

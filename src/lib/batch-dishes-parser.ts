@@ -30,36 +30,64 @@ export function normalizeKey(str: string): string {
     .replace(/[^a-z0-9]/g, "");
 }
 
-export function parsePriceValue(val: any): number {
+export function parseStrictPriceValue(val: any): {
+  value: number;
+  valid: boolean;
+  error?: string;
+} {
   if (typeof val === "number") {
-    return isNaN(val) ? 0 : Math.max(0, val);
+    if (!Number.isFinite(val)) {
+      return { value: NaN, valid: false, error: "Precio inválido." };
+    }
+    if (val < 0) {
+      return { value: val, valid: false, error: "El precio no puede ser negativo." };
+    }
+    return { value: val, valid: true };
   }
-  if (val === null || val === undefined) return 0;
-  let str = String(val).trim();
-  if (!str) return 0;
+  if (val === null || val === undefined) {
+    return { value: 0, valid: true };
+  }
+  const originalStr = String(val).trim();
+  if (!originalStr) {
+    return { value: 0, valid: true };
+  }
 
-  // Remover simbolos de moneda ($ USD € S/ Bs etc.) y espacios
-  str = str.replace(/[^0-9.,-]/g, "").trim();
-  if (!str) return 0;
+  let str = originalStr.replace(/[^0-9.,-]/g, "").trim();
+  if (!str || !/\d/.test(str)) {
+    return { value: NaN, valid: false, error: "Precio inválido." };
+  }
 
-  // Manejo de separadores decimales y de miles
   if (str.includes(".") && str.includes(",")) {
     const lastComma = str.lastIndexOf(",");
     const lastDot = str.lastIndexOf(".");
     if (lastComma > lastDot) {
-      // Formato latino / europeo: 1.500,50 -> 1500.50
       str = str.replace(/\./g, "").replace(",", ".");
     } else {
-      // Formato anglosajón: 1,500.50 -> 1500.50
       str = str.replace(/,/g, "");
     }
   } else if (str.includes(",")) {
-    // Formato con coma: 0,5 o 12,50 -> 0.5 o 12.50
     str = str.replace(",", ".");
   }
 
-  const parsed = parseFloat(str);
-  return isNaN(parsed) ? 0 : Math.max(0, parsed);
+  // Rechazar múltiples signos menos o signo menos en medio
+  if ((str.match(/-/g) || []).length > 1 || (str.includes("-") && !str.startsWith("-"))) {
+    return { value: NaN, valid: false, error: "Precio inválido." };
+  }
+
+  const parsed = Number(str);
+  if (!Number.isFinite(parsed)) {
+    return { value: NaN, valid: false, error: "Precio inválido." };
+  }
+  if (parsed < 0) {
+    return { value: parsed, valid: false, error: "El precio no puede ser negativo." };
+  }
+  return { value: parsed, valid: true };
+}
+
+export function parsePriceValue(val: any): number {
+  const res = parseStrictPriceValue(val);
+  if (!res.valid || isNaN(res.value)) return 0;
+  return Math.max(0, res.value);
 }
 
 export interface ExtractedDishRow {
@@ -77,6 +105,7 @@ export interface ExtractedDishRow {
   imageUrl: string;
   rawPrice?: string;
   rawCost?: string;
+  priceError?: string;
 }
 
 export function extractDishRow(row: Record<string, any>): ExtractedDishRow {
@@ -185,7 +214,8 @@ export function extractDishRow(row: Record<string, any>): ExtractedDishRow {
     ["imagen", "image", "foto", "url", "link", "img", "pic"]
   );
 
-  const parsedPrice = parsePriceValue(rawPrice);
+  const strictPrice = parseStrictPriceValue(rawPrice);
+  const parsedPrice = strictPrice.valid ? strictPrice.value : strictPrice.value;
   const parsedCost = rawCost ? parsePriceValue(rawCost) : 0;
   const parsedStock = rawStock !== "" && !isNaN(parseInt(rawStock.replace(/[^0-9-]/g, ""), 10))
     ? parseInt(rawStock.replace(/[^0-9-]/g, ""), 10)
@@ -216,5 +246,6 @@ export function extractDishRow(row: Record<string, any>): ExtractedDishRow {
     imageUrl: imageUrl || "",
     rawPrice,
     rawCost,
+    priceError: strictPrice.valid ? undefined : strictPrice.error,
   };
 }

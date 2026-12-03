@@ -20,7 +20,7 @@ import {
   ExternalLink
 } from "lucide-react";
 import { createBatchDishesAction, BatchDishInput } from "@/lib/actions";
-import { extractDishRow, fixMojibake } from "@/lib/batch-dishes-parser";
+import { extractDishRow, fixMojibake, parseStrictPriceValue } from "@/lib/batch-dishes-parser";
 
 interface BatchDishModalProps {
   isOpen: boolean;
@@ -193,13 +193,13 @@ export default function BatchDishModal({
         if (!name || name.trim().length === 0) {
           hasError = true;
           errorMessage = "Falta el nombre del plato.";
-        } else if (price < 0 || isNaN(price)) {
+        } else if (extracted.priceError || price < 0 || isNaN(price)) {
           hasError = true;
-          errorMessage = "El precio debe ser un número mayor o igual a 0.";
+          errorMessage = extracted.priceError || "El precio debe ser un número mayor o igual a 0.";
         }
 
-        // Incluir fila si al menos tiene nombre, categoría o precio
-        if (name || categoryName !== "General" || price > 0 || imageUrl) {
+        // Incluir fila si al menos tiene nombre, categoría, precio o error de precio
+        if (name || categoryName !== "General" || price > 0 || imageUrl || extracted.priceError) {
           mappedRows.push({
             id: `row-${index}-${Date.now()}`,
             name,
@@ -261,12 +261,13 @@ export default function BatchDishModal({
         
         // Re-evaluar estado de error
         if (field === "name" || field === "price") {
+          const strictPrice = parseStrictPriceValue(updated.price);
           if (!updated.name || updated.name.trim().length === 0) {
             updated.hasError = true;
             updated.errorMessage = "Falta el nombre del plato.";
-          } else if (updated.price < 0 || isNaN(updated.price)) {
+          } else if (!strictPrice.valid || strictPrice.value < 0 || isNaN(strictPrice.value)) {
             updated.hasError = true;
-            updated.errorMessage = "Precio inválido.";
+            updated.errorMessage = strictPrice.error || "Precio inválido.";
           } else {
             updated.hasError = false;
             updated.errorMessage = undefined;
