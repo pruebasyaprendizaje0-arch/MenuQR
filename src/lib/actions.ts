@@ -519,17 +519,11 @@ export async function updateRestaurantAction(restaurantId: string, formData: For
   const bankAccountDocument = formData.get("bankAccountDocument") as string;
   const bankAccountEmail = formData.get("bankAccountEmail") as string;
 
-  let logoFile = formData.get("logoFile") as File | null;
-  if (!logoFile || logoFile.size === 0) {
-    logoFile = formData.get("logoFileCamera") as File | null;
-  }
+  const logoFile = formData.get("logoFile") as File | null;
   const logoUrlInput = formData.get("logoUrl") as string;
   let logoUrl: string | null = null;
 
-  let coverFile = formData.get("coverFile") as File | null;
-  if (!coverFile || coverFile.size === 0) {
-    coverFile = formData.get("coverFileCamera") as File | null;
-  }
+  const coverFile = formData.get("coverFile") as File | null;
   const coverUrlInput = formData.get("coverUrl") as string;
   let coverUrl: string | null = null;
 
@@ -604,8 +598,11 @@ export async function updateRestaurantAction(restaurantId: string, formData: For
   const structuredSchedule = formData.has("structuredSchedule") ? (structuredScheduleInput || null) : (currentRestaurant?.structuredSchedule || null);
   const deliveryRates = formData.has("deliveryRates") ? (formData.get("deliveryRates") as string) : (currentRestaurant?.deliveryRates || null);
 
-  const uploadedLogo = await saveUploadedFile(logoFile);
-  if (uploadedLogo) {
+  if (logoFile && logoFile.size > 0) {
+    const uploadedLogo = await saveUploadedFile(logoFile);
+    if (!uploadedLogo) {
+      return { error: "La imagen supera 5MB o no es válida (JPG, PNG, WebP o GIF)." };
+    }
     logoUrl = uploadedLogo;
   } else if (logoUrlInput && logoUrlInput.trim() !== "") {
     const isSameAsCurrent = logoUrlInput.trim() === currentRestaurant?.logoUrl;
@@ -616,8 +613,11 @@ export async function updateRestaurantAction(restaurantId: string, formData: For
     logoUrl = val.cleanUrl;
   }
 
-  const uploadedCover = await saveUploadedFile(coverFile);
-  if (uploadedCover) {
+  if (coverFile && coverFile.size > 0) {
+    const uploadedCover = await saveUploadedFile(coverFile);
+    if (!uploadedCover) {
+      return { error: "La imagen supera 5MB o no es válida (JPG, PNG, WebP o GIF)." };
+    }
     coverUrl = uploadedCover;
   } else if (coverUrlInput && coverUrlInput.trim() !== "") {
     const isSameAsCurrent = coverUrlInput.trim() === currentRestaurant?.coverUrl;
@@ -628,8 +628,11 @@ export async function updateRestaurantAction(restaurantId: string, formData: For
     coverUrl = val.cleanUrl;
   }
 
-  const uploadedPaymentQr = await saveUploadedFile(paymentQrFile);
-  if (uploadedPaymentQr) {
+  if (paymentQrFile && paymentQrFile.size > 0) {
+    const uploadedPaymentQr = await saveUploadedFile(paymentQrFile);
+    if (!uploadedPaymentQr) {
+      return { error: "La imagen supera 5MB o no es válida (JPG, PNG, WebP o GIF)." };
+    }
     paymentQrUrl = uploadedPaymentQr;
   } else if (paymentQrUrlInput && paymentQrUrlInput.trim() !== "") {
     const isSameAsCurrent = paymentQrUrlInput.trim() === currentRestaurant?.qrCobroUrl;
@@ -640,8 +643,11 @@ export async function updateRestaurantAction(restaurantId: string, formData: For
     paymentQrUrl = val.cleanUrl;
   }
 
-  const uploadedPayphoneQr = await saveUploadedFile(payphoneQrFile);
-  if (uploadedPayphoneQr) {
+  if (payphoneQrFile && payphoneQrFile.size > 0) {
+    const uploadedPayphoneQr = await saveUploadedFile(payphoneQrFile);
+    if (!uploadedPayphoneQr) {
+      return { error: "La imagen supera 5MB o no es válida (JPG, PNG, WebP o GIF)." };
+    }
     payphoneQrUrl = uploadedPayphoneQr;
   } else if (payphoneQrUrlInput && payphoneQrUrlInput.trim() !== "") {
     const isSameAsCurrent = payphoneQrUrlInput.trim() === (currentRestaurant as any)?.payphoneQrUrl;
@@ -889,8 +895,11 @@ export async function updateLogoDirectAction(restaurantId: string, formData: For
   const logoUrlInput = formData.get("logoUrl") as string;
   let finalLogo: string | null = null;
 
-  const uploadedLogo = await saveUploadedFile(logoFile);
-  if (uploadedLogo) {
+  if (logoFile && logoFile.size > 0) {
+    const uploadedLogo = await saveUploadedFile(logoFile);
+    if (!uploadedLogo) {
+      return { error: "La imagen supera 5MB o no es válida (JPG, PNG, WebP o GIF)." };
+    }
     finalLogo = uploadedLogo;
   } else if (logoUrlInput && logoUrlInput.trim() !== "") {
     const val = await validateExternalImageUrl(logoUrlInput);
@@ -923,8 +932,11 @@ export async function updateCoverDirectAction(restaurantId: string, formData: Fo
   const coverUrlInput = formData.get("coverUrl") as string;
   let finalCover: string | null = null;
 
-  const uploadedCover = await saveUploadedFile(coverFile);
-  if (uploadedCover) {
+  if (coverFile && coverFile.size > 0) {
+    const uploadedCover = await saveUploadedFile(coverFile);
+    if (!uploadedCover) {
+      return { error: "La imagen supera 5MB o no es válida (JPG, PNG, WebP o GIF)." };
+    }
     finalCover = uploadedCover;
   } else if (coverUrlInput && coverUrlInput.trim() !== "") {
     const val = await validateExternalImageUrl(coverUrlInput);

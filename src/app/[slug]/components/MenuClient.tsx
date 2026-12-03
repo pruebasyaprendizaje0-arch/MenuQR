@@ -17,6 +17,7 @@ import {
   KdsDispatchPayload,
 } from "@/lib/checkout-recovery";
 import { SmartLogo, SmartCover } from "@/components/SmartImage";
+import { compressImageToWebP } from "@/lib/image";
 import { isRestaurantOpen, parseWeeklySchedule, WeeklySchedule } from "@/lib/schedule";
 import { parseDishImages, getPrimaryDishImage } from "@/lib/dish-images";
 import { BusinessCompactFooter } from "@/components/footer/BusinessCompactFooter";
@@ -1016,17 +1017,18 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
 
   const handleLogoUpload = async (file: File) => {
     setUploadingLogo(true);
-    const formData = new FormData();
-    formData.append("logoFile", file);
     try {
+      const compressed = await compressImageToWebP(file, 1200, 0.82);
+      const formData = new FormData();
+      formData.append("logoFile", compressed);
       const res = await updateLogoDirectAction(restaurant.id, formData);
       if (res.error) {
         alert(res.error);
       } else {
         window.location.reload();
       }
-    } catch (e) {
-      alert("Error al subir el logo.");
+    } catch (e: unknown) {
+      alert(e instanceof Error ? e.message : "Error al subir el logo.");
     } finally {
       setUploadingLogo(false);
     }
@@ -1034,17 +1036,18 @@ export function MenuClient({ restaurant, centralBranchId }: { restaurant: Restau
 
   const handleCoverUpload = async (file: File) => {
     setUploadingCover(true);
-    const formData = new FormData();
-    formData.append("coverFile", file);
     try {
+      const compressed = await compressImageToWebP(file, 1200, 0.82);
+      const formData = new FormData();
+      formData.append("coverFile", compressed);
       const res = await updateCoverDirectAction(restaurant.id, formData);
       if (res.error) {
         alert(res.error);
       } else {
         window.location.reload();
       }
-    } catch (e) {
-      alert("Error al subir la portada.");
+    } catch (e: unknown) {
+      alert(e instanceof Error ? e.message : "Error al subir la portada.");
     } finally {
       setUploadingCover(false);
     }

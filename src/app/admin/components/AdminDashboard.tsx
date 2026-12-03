@@ -144,7 +144,9 @@ import { ModifiersAdminTab } from "./ModifiersAdminTab";
 import OrderTicketModal, { formatOrderPaymentMethod, resolveOrderChannel } from "./OrderTicketModal";
 import StaffAdminTab from "./StaffAdminTab";
 import SalesAnalyticsDashboard from "./SalesAnalyticsDashboard";
-import { DailyMenuBoard, compressImageToWebP } from "./DailyMenuBoard";
+import { DailyMenuBoard } from "./DailyMenuBoard";
+import { compressImageToWebP } from "@/lib/image";
+import { ImageUploadField } from "@/components/ImageUploadField";
 import { getSuggestedDishIdsAction, toggleSuggestedDishAction } from "@/lib/suggested-dishes-actions";
 import { generateTableToken, buildTableQrUrl } from "@/lib/table-token";
 import DatilConfigTab from "./DatilConfigTab";
@@ -5637,96 +5639,23 @@ export function AdminDashboard({
                     ✨ Recomendado: WebP o PNG, 500–800 px.
                   </span>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-start">
-                  <div className="md:col-span-2 space-y-3">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => logoFileInputRef.current?.click()}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider bg-slate-900 border border-slate-700 hover:border-amber-400 hover:bg-slate-800 text-white transition-all active:scale-95 cursor-pointer shadow-md"
-                      >
-                        📁 Subir archivo desde tu dispositivo
-                      </button>
-                      {logoFileName && (
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold text-emerald-300 bg-emerald-950/80 border border-emerald-500/40 truncate max-w-[220px]">
-                          ✓ {logoFileName}
-                        </span>
-                      )}
-                      {(logoUrlInput || logoFileName) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setLogoUrlInput("");
-                            setLogoFileName(null);
-                            setLogoHasError(false);
-                            if (logoFileInputRef.current) logoFileInputRef.current.value = "";
-                          }}
-                          className="text-xs text-slate-400 hover:text-red-400 px-2 py-1 rounded transition-colors cursor-pointer"
-                        >
-                          ✕ Quitar
-                        </button>
-                      )}
-                    </div>
-
-                    <input
-                      ref={logoFileInputRef}
-                      type="file"
-                      name="logoFile"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          setLogoFileName(file.name);
-                          const previewUrl = URL.createObjectURL(file);
-                          setLogoUrlInput(previewUrl);
-                          setLogoHasError(false);
-                        }
-                      }}
-                    />
-
-                    <div className="space-y-1">
-                      <label className="block text-[11px] font-semibold text-slate-400">O pega una URL Directa (HTTPS o /uploads/...)</label>
-                      <input
-                        type="text"
-                        name="logoUrl"
-                        value={logoUrlInput}
-                        onChange={(e) => {
-                          setLogoUrlInput(e.target.value);
-                          setLogoHasError(false);
-                        }}
-                        placeholder="https://i.postimg.cc/xxxxx/logo.webp o /uploads/..."
-                        className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500 block px-4 py-2.5 rounded-xl text-white text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
-                      />
-                      {renderExternalUrlNotice(logoUrlInput)}
-                    </div>
-                    <p className="text-[11px] text-slate-400 leading-snug">
-                      El logo oficial aparecerá en la cabecera, ficha comercial y buscador.
-                    </p>
-                  </div>
-                  <div className="space-y-2">
-                    <label className="block text-xs font-semibold text-slate-300">Vista Previa</label>
-                    <div className="h-28 bg-slate-950 border border-slate-800 rounded-xl flex items-center justify-center p-2 relative overflow-hidden">
-                      {logoUrlInput && logoUrlInput.trim() !== "" ? (
-                        !logoHasError ? (
-                          <img
-                            src={logoUrlInput.trim()}
-                            alt="Vista previa Logo"
-                            onError={() => setLogoHasError(true)}
-                            className="max-h-full max-w-full object-contain rounded-lg shadow"
-                          />
-                        ) : (
-                          <div className="text-center p-2">
-                            <p className="text-[11px] text-red-400 font-semibold">⚠️ No se pudo cargar.</p>
-                            <p className="text-[10px] text-slate-400">Verifica la URL o sube un archivo.</p>
-                          </div>
-                        )
-                      ) : (
-                        <span className="text-xs text-slate-500 italic">Sin logo</span>
-                      )}
-                    </div>
-                  </div>
-                </div>
+                <ImageUploadField
+                  fieldName="logoFile"
+                  urlFieldName="logoUrl"
+                  label="Subir o actualizar Logo"
+                  urlValue={logoUrlInput}
+                  onUrlChange={(val) => {
+                    setLogoUrlInput(val);
+                    setLogoHasError(false);
+                  }}
+                  maxDimension={1200}
+                  quality={0.82}
+                  urlPlaceholder="https://i.postimg.cc/xxxxx/logo.webp o /uploads/..."
+                  helperText="El logo oficial aparecerá en la cabecera, ficha comercial y buscador."
+                  previewTitle="Vista Previa"
+                  emptyPreviewText="Sin logo"
+                  imageAlt="Vista previa Logo"
+                />
               </div>
 
               {/* Cover Banner Section */}
@@ -5739,96 +5668,23 @@ export function AdminDashboard({
                     ✨ Recomendado: WebP o JPG, 1600–2000 px de ancho.
                   </span>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-start">
-                  <div className="md:col-span-2 space-y-3">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => coverFileInputRef.current?.click()}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider bg-slate-900 border border-slate-700 hover:border-amber-400 hover:bg-slate-800 text-white transition-all active:scale-95 cursor-pointer shadow-md"
-                      >
-                        📁 Subir archivo desde tu dispositivo
-                      </button>
-                      {coverFileName && (
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold text-emerald-300 bg-emerald-950/80 border border-emerald-500/40 truncate max-w-[220px]">
-                          ✓ {coverFileName}
-                        </span>
-                      )}
-                      {(coverUrlInput || coverFileName) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCoverUrlInput("");
-                            setCoverFileName(null);
-                            setCoverHasError(false);
-                            if (coverFileInputRef.current) coverFileInputRef.current.value = "";
-                          }}
-                          className="text-xs text-slate-400 hover:text-red-400 px-2 py-1 rounded transition-colors cursor-pointer"
-                        >
-                          ✕ Quitar
-                        </button>
-                      )}
-                    </div>
-
-                    <input
-                      ref={coverFileInputRef}
-                      type="file"
-                      name="coverFile"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          setCoverFileName(file.name);
-                          const previewUrl = URL.createObjectURL(file);
-                          setCoverUrlInput(previewUrl);
-                          setCoverHasError(false);
-                        }
-                      }}
-                    />
-
-                    <div className="space-y-1">
-                      <label className="block text-[11px] font-semibold text-slate-400">O pega una URL Directa (HTTPS o /uploads/...)</label>
-                      <input
-                        type="text"
-                        name="coverUrl"
-                        value={coverUrlInput}
-                        onChange={(e) => {
-                          setCoverUrlInput(e.target.value);
-                          setCoverHasError(false);
-                        }}
-                        placeholder="https://i.postimg.cc/xxxxx/portada.webp o /uploads/..."
-                        className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500 block px-4 py-2.5 rounded-xl text-white text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
-                      />
-                      {renderExternalUrlNotice(coverUrlInput)}
-                    </div>
-                    <p className="text-[11px] text-slate-400 leading-snug">
-                      El banner se mostrará como fondo de cabecera y en la presentación destacada del perfil comercial.
-                    </p>
-                  </div>
-                  <div className="space-y-2">
-                    <label className="block text-xs font-semibold text-slate-300">Vista Previa</label>
-                    <div className="h-28 bg-slate-950 border border-slate-800 rounded-xl flex items-center justify-center p-2 relative overflow-hidden">
-                      {coverUrlInput && coverUrlInput.trim() !== "" ? (
-                        !coverHasError ? (
-                          <img
-                            src={coverUrlInput.trim()}
-                            alt="Vista previa Portada"
-                            onError={() => setCoverHasError(true)}
-                            className="w-full h-full object-cover rounded-lg shadow"
-                          />
-                        ) : (
-                          <div className="text-center p-2">
-                            <p className="text-[11px] text-red-400 font-semibold">⚠️ No se pudo cargar.</p>
-                            <p className="text-[10px] text-slate-400">Verifica la URL o sube un archivo.</p>
-                          </div>
-                        )
-                      ) : (
-                        <span className="text-xs text-slate-500 italic">Sin portada</span>
-                      )}
-                    </div>
-                  </div>
-                </div>
+                <ImageUploadField
+                  fieldName="coverFile"
+                  urlFieldName="coverUrl"
+                  label="Subir o actualizar Portada"
+                  urlValue={coverUrlInput}
+                  onUrlChange={(val) => {
+                    setCoverUrlInput(val);
+                    setCoverHasError(false);
+                  }}
+                  maxDimension={1200}
+                  quality={0.82}
+                  urlPlaceholder="https://i.postimg.cc/xxxxx/portada.webp o /uploads/..."
+                  helperText="El banner se mostrará como fondo de cabecera y en la presentación destacada del perfil comercial."
+                  previewTitle="Vista Previa"
+                  emptyPreviewText="Sin portada"
+                  imageAlt="Vista previa Portada"
+                />
               </div>
 
               {/* Establishment Gallery Section (Max 4 Photos for Business Profile) */}
@@ -5976,70 +5832,23 @@ export function AdminDashboard({
                     ✨ Recomendado: WebP o PNG cuadrado.
                   </span>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-start">
-                  <div className="md:col-span-2 space-y-3">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => paymentQrFileInputRef.current?.click()}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider bg-slate-900 border border-slate-700 hover:border-amber-400 hover:bg-slate-800 text-white transition-all active:scale-95 cursor-pointer shadow-md"
-                      >
-                        📁 Subir archivo desde tu dispositivo
-                      </button>
-                      {paymentQrFileName && (
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold text-emerald-300 bg-emerald-950/80 border border-emerald-500/40 truncate max-w-[220px]">
-                          ✓ {paymentQrFileName}
-                        </span>
-                      )}
-                      {(paymentQrUrlInput || paymentQrFileName) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPaymentQrUrlInput("");
-                            setPaymentQrFileName(null);
-                            setPaymentQrHasError(false);
-                            if (paymentQrFileInputRef.current) paymentQrFileInputRef.current.value = "";
-                          }}
-                          className="text-xs text-slate-400 hover:text-red-400 px-2 py-1 rounded transition-colors cursor-pointer"
-                        >
-                          ✕ Quitar
-                        </button>
-                      )}
-                    </div>
-
-                    <input
-                      ref={paymentQrFileInputRef}
-                      type="file"
-                      name="paymentQrFile"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          setPaymentQrFileName(file.name);
-                          const previewUrl = URL.createObjectURL(file);
-                          setPaymentQrUrlInput(previewUrl);
-                          setPaymentQrHasError(false);
-                        }
-                      }}
-                    />
-
-                    <div className="space-y-1">
-                      <label className="block text-[11px] font-semibold text-slate-400">O pega una URL Directa (HTTPS o /uploads/...)</label>
-                      <input
-                        type="text"
-                        name="paymentQrUrl"
-                        value={paymentQrUrlInput}
-                        onChange={(e) => {
-                          setPaymentQrUrlInput(e.target.value);
-                          setPaymentQrHasError(false);
-                        }}
-                        placeholder="https://i.postimg.cc/xxxxx/qr.webp o /uploads/..."
-                        className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500 block px-4 py-2.5 rounded-xl text-white text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
-                      />
-                      {renderExternalUrlNotice(paymentQrUrlInput)}
-                    </div>
-
+                <ImageUploadField
+                  fieldName="paymentQrFile"
+                  urlFieldName="paymentQrUrl"
+                  label="Subir o actualizar QR de Cobro (Deuna / Transferencia)"
+                  urlValue={paymentQrUrlInput}
+                  onUrlChange={(val) => {
+                    setPaymentQrUrlInput(val);
+                    setPaymentQrHasError(false);
+                  }}
+                  maxDimension={800}
+                  quality={0.9}
+                  urlPlaceholder="https://i.postimg.cc/xxxxx/qr.webp o /uploads/..."
+                  helperText="El código QR se mostrará en el perfil comercial y checkout para que tus clientes puedan escanearlo y transferirte directamente."
+                  previewTitle="Vista Previa QR Deuna"
+                  emptyPreviewText="Sin QR"
+                  imageAlt="Vista previa QR Deuna"
+                  extraControls={
                     <div className="space-y-1 pt-1">
                       <label className="block text-[11px] font-semibold text-slate-300">Número Celular para Deuna (Cobro Directo)</label>
                       <input
@@ -6051,34 +5860,8 @@ export function AdminDashboard({
                       />
                       <p className="text-[10px] text-slate-400">Los clientes podrán copiar este número con un solo clic para transferir desde su app Deuna.</p>
                     </div>
-
-                    <p className="text-[11px] text-slate-400 leading-snug">
-                      El código QR se mostrará en el perfil comercial y checkout para que tus clientes puedan escanearlo y transferirte directamente.
-                    </p>
-                  </div>
-                  <div className="space-y-2">
-                    <label className="block text-xs font-semibold text-slate-300">Vista Previa QR Deuna</label>
-                    <div className="h-28 bg-slate-950 border border-slate-800 rounded-xl flex items-center justify-center p-2 relative overflow-hidden">
-                      {paymentQrUrlInput && paymentQrUrlInput.trim() !== "" ? (
-                        !paymentQrHasError ? (
-                          <img
-                            src={paymentQrUrlInput.trim()}
-                            alt="Vista previa QR Deuna"
-                            onError={() => setPaymentQrHasError(true)}
-                            className="max-h-full max-w-full object-contain rounded-lg shadow"
-                          />
-                        ) : (
-                          <div className="text-center p-2">
-                            <p className="text-[11px] text-red-400 font-semibold">⚠️ No se pudo cargar.</p>
-                            <p className="text-[10px] text-slate-400">Verifica la URL o sube un archivo.</p>
-                          </div>
-                        )
-                      ) : (
-                        <span className="text-xs text-slate-500 italic">Sin QR</span>
-                      )}
-                    </div>
-                  </div>
-                </div>
+                  }
+                />
               </div>
 
               {/* Payphone Settings Section */}
@@ -6120,94 +5903,24 @@ export function AdminDashboard({
                 </div>
 
                 {/* Payphone QR File / URL */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-start pt-2">
-                  <div className="md:col-span-2 space-y-3">
-                    <label className="block text-[11px] font-semibold text-slate-300">Código QR de Payphone (Opcional)</label>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => payphoneQrFileInputRef.current?.click()}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider bg-slate-900 border border-slate-700 hover:border-orange-400 hover:bg-slate-800 text-white transition-all active:scale-95 cursor-pointer shadow-md"
-                      >
-                        📁 Subir QR de Payphone
-                      </button>
-                      {payphoneQrFileName && (
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold text-emerald-300 bg-emerald-950/80 border border-emerald-500/40 truncate max-w-[220px]">
-                          ✓ {payphoneQrFileName}
-                        </span>
-                      )}
-                      {(payphoneQrUrlInput || payphoneQrFileName) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPayphoneQrUrlInput("");
-                            setPayphoneQrFileName(null);
-                            setPayphoneQrHasError(false);
-                            if (payphoneQrFileInputRef.current) payphoneQrFileInputRef.current.value = "";
-                          }}
-                          className="text-xs text-slate-400 hover:text-red-400 px-2 py-1 rounded transition-colors cursor-pointer"
-                        >
-                          ✕ Quitar
-                        </button>
-                      )}
-                    </div>
-
-                    <input
-                      ref={payphoneQrFileInputRef}
-                      type="file"
-                      name="payphoneQrFile"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          setPayphoneQrFileName(file.name);
-                          const previewUrl = URL.createObjectURL(file);
-                          setPayphoneQrUrlInput(previewUrl);
-                          setPayphoneQrHasError(false);
-                        }
-                      }}
-                    />
-
-                    <div className="space-y-1">
-                      <label className="block text-[10px] font-semibold text-slate-400">O pega una URL directa del QR de Payphone</label>
-                      <input
-                        type="text"
-                        name="payphoneQrUrl"
-                        value={payphoneQrUrlInput}
-                        onChange={(e) => {
-                          setPayphoneQrUrlInput(e.target.value);
-                          setPayphoneQrHasError(false);
-                        }}
-                        placeholder="https://i.postimg.cc/xxxxx/payphone-qr.webp o /uploads/..."
-                        className="w-full bg-slate-950 border border-slate-800 focus:border-orange-500 block px-4 py-2.5 rounded-xl text-white text-xs focus:outline-none focus:ring-1 focus:ring-orange-500"
-                      />
-                      {renderExternalUrlNotice(payphoneQrUrlInput)}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <label className="block text-xs font-semibold text-slate-300">Vista Previa QR Payphone</label>
-                    <div className="h-28 bg-slate-950 border border-slate-800 rounded-xl flex items-center justify-center p-2 relative overflow-hidden">
-                      {payphoneQrUrlInput && payphoneQrUrlInput.trim() !== "" ? (
-                        !payphoneQrHasError ? (
-                          <img
-                            src={payphoneQrUrlInput.trim()}
-                            alt="Vista previa QR Payphone"
-                            onError={() => setPayphoneQrHasError(true)}
-                            className="max-h-full max-w-full object-contain rounded-lg shadow"
-                          />
-                        ) : (
-                          <div className="text-center p-2">
-                            <p className="text-[11px] text-red-400 font-semibold">⚠️ No se pudo cargar.</p>
-                            <p className="text-[10px] text-slate-400">Verifica la URL o sube un archivo.</p>
-                          </div>
-                        )
-                      ) : (
-                        <span className="text-xs text-slate-500 italic">Sin QR Payphone</span>
-                      )}
-                    </div>
-                  </div>
+                <div className="pt-2">
+                  <ImageUploadField
+                    fieldName="payphoneQrFile"
+                    urlFieldName="payphoneQrUrl"
+                    label="Código QR de Payphone (Opcional)"
+                    urlValue={payphoneQrUrlInput}
+                    onUrlChange={(val) => {
+                      setPayphoneQrUrlInput(val);
+                      setPayphoneQrHasError(false);
+                    }}
+                    maxDimension={800}
+                    quality={0.9}
+                    urlPlaceholder="https://i.postimg.cc/xxxxx/payphone-qr.webp o /uploads/..."
+                    previewTitle="Vista Previa QR Payphone"
+                    emptyPreviewText="Sin QR Payphone"
+                    imageAlt="Vista previa QR Payphone"
+                    accent="orange"
+                  />
                 </div>
               </div>
  
