@@ -4,6 +4,7 @@ import { getOrCreateRuletaConfig } from "@/lib/ruleta-actions";
 import { RuletaPremioItem, RuletaPublicSector } from "@/lib/ruleta-types";
 import { findRestaurantBySlugOrHistory } from "@/lib/slugs";
 import { getMockDemoRestaurant } from "@/lib/demo-data";
+import { isRuletaModuleEnabled } from "@/lib/module-flags";
 
 export const dynamic = "force-dynamic";
 
@@ -65,6 +66,7 @@ export async function GET(
         logoUrl: true,
         themeColor: true,
         whatsapp: true,
+        customLabels: true,
       },
     });
 
@@ -80,8 +82,9 @@ export async function GET(
     const isTabletMode = ["tablet", "caja", "kiosco", "true", "1"].includes(modo);
 
     const config = await getOrCreateRuletaConfig(restaurant.id);
+    const ruletaModuleEnabled = isRuletaModuleEnabled(restaurant.customLabels);
 
-    if (!config.activa && !isTabletMode) {
+    if (!ruletaModuleEnabled || (!config.activa && !isTabletMode)) {
       return NextResponse.json({
         success: true,
         activa: false,

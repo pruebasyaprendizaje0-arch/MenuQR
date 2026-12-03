@@ -372,7 +372,9 @@ export default async function RestaurantMenuPage({ params: paramsPromise }: Page
       createdAt: toIso(restaurant.createdAt),
       updatedAt: toIso(restaurant.updatedAt),
       isOwner: !!session || isSuperAdmin,
-      isRuletaActiva: (restaurant as any).ruletaConfig ? Boolean((restaurant as any).ruletaConfig.activa) : false,
+      isRuletaActiva:
+        (!Array.isArray(customMeta?.disabledModules) || !customMeta.disabledModules.includes("ruleta")) &&
+        ((restaurant as any).ruletaConfig ? Boolean((restaurant as any).ruletaConfig.activa) : false),
       categories: (restaurant.categories || []).map((cat: any) => ({
         ...cat,
         imageAspectRatio: aspectMap.get(cat.id) || cat.imageAspectRatio || "DEFAULT",

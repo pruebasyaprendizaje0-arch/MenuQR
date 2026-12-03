@@ -4869,7 +4869,10 @@ export async function getDeliveryOrdersAction(restaurantSlug: string) {
     const orders = await prisma.order.findMany({
       where: {
         restaurantId: restaurant.id,
-        tableName: "Domicilio",
+        OR: [
+          { tableName: { equals: "Domicilio", mode: "insensitive" } },
+          { tableName: { equals: "DELIVERY", mode: "insensitive" } },
+        ],
         status: { in: ["PENDING", "PREPARING", "READY", "IN_TRANSIT", "DELIVERED"] }
       },
       orderBy: { createdAt: "desc" },
@@ -6264,12 +6267,11 @@ export async function superAdminToggleRestaurantModuleAction(
     customObj.disabledModules = disabledModules;
 
     const isInventoryOn = !disabledModules.includes("inventory");
-    const isCajaOn = !disabledModules.includes("caja");
 
-    // Si ambos módulos (Bodega y Caja POS) están habilitados en Super Admin,
+    // Si Bodega (inventory) está habilitada en Super Admin,
     // garantizar que todos los platos comerciales (no servicios) tengan trackStock: true
-    // y stock no nulo (mínimo 0) para que el inventario funcione de inmediato.
-    if (isInventoryOn && isCajaOn) {
+    // y stock no nulo (mínimo 0) para que el inventario funcione de inmediato sin depender de Caja POS.
+    if (isInventoryOn) {
       await prismaTenant.dish.updateMany({
         where: {
           restaurantId,

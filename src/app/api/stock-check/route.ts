@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { isStockControlEnabled } from "@/lib/module-flags";
 
 export const dynamic = "force-dynamic";
 
@@ -32,22 +33,7 @@ export async function GET(req: Request) {
       );
     }
 
-    let isInventoryOn = true;
-    let isCajaOn = true;
-    if (restaurant.customLabels) {
-      try {
-        const parsed =
-          typeof restaurant.customLabels === "string"
-            ? JSON.parse(restaurant.customLabels)
-            : restaurant.customLabels;
-        const disabled: string[] = Array.isArray(parsed?.disabledModules)
-          ? parsed.disabledModules
-          : [];
-        isInventoryOn = !disabled.includes("inventory");
-        isCajaOn = !disabled.includes("caja");
-      } catch {}
-    }
-    const forceTrackStock = isInventoryOn && isCajaOn;
+    const forceTrackStock = isStockControlEnabled(restaurant.customLabels);
 
     const dishes = await prisma.dish.findMany({
       where: { restaurantId: restaurant.id },
@@ -134,20 +120,7 @@ export async function POST(req: Request) {
       select: { customLabels: true },
     });
 
-    let forceTrackStock = true;
-    if (restaurant?.customLabels) {
-      try {
-        const parsed =
-          typeof restaurant.customLabels === "string"
-            ? JSON.parse(restaurant.customLabels)
-            : restaurant.customLabels;
-        const disabled: string[] = Array.isArray(parsed?.disabledModules)
-          ? parsed.disabledModules
-          : [];
-        forceTrackStock =
-          !disabled.includes("inventory") && !disabled.includes("caja");
-      } catch {}
-    }
+    const forceTrackStock = isStockControlEnabled(restaurant?.customLabels);
 
     const dishIds = items.map((i) => i.dishId).filter(Boolean);
     const dbDishes = await prisma.dish.findMany({
