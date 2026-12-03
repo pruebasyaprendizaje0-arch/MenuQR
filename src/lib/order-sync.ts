@@ -9,6 +9,7 @@ import {
   buildMirrorPaymentDetails,
   buildReconciledPedidoMetadata,
 } from "./order-pricing";
+import { formatSyncedTableName } from "./module-flags";
 
 /**
  * Hooks de sincronización para pruebas controladas de concurrencia e intercalado.
@@ -403,11 +404,7 @@ export async function syncSinglePedidoToPrisma(pedidoId: string, restaurantId?: 
       select: { id: true, restaurantId: true, isTest: true },
     });
 
-    const pTable = p.mesa
-      ? p.mesa.toLowerCase().includes("mesa") || p.mesa.toLowerCase().includes("delivery")
-        ? p.mesa
-        : `Mesa ${p.mesa}`
-      : "Mesa";
+    const pTable = formatSyncedTableName(p.mesa);
 
     let isTestOrder: boolean;
     if (initialCheck && typeof (initialCheck as any).isTest === "boolean") {
@@ -750,11 +747,7 @@ export async function syncPedidosToPrismaOrders(restaurantId: string): Promise<n
     for (const p of pedidos) {
       if (p.negocio_id !== rest.id) continue;
 
-      const pTable = p.mesa
-        ? p.mesa.toLowerCase().includes("mesa") || p.mesa.toLowerCase().includes("delivery")
-          ? p.mesa
-          : `Mesa ${p.mesa}`
-        : "Mesa";
+      const pTable = formatSyncedTableName(p.mesa);
 
       // Consultar si existe un espejo Order previo con isTest conocido
       const existingOrder = await prisma.order.findUnique({

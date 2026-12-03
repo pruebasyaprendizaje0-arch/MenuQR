@@ -36,5 +36,19 @@ export const DELIVERY_TABLE_NAMES = [
 export function isDeliveryTableName(tableName: string | null | undefined): boolean {
   if (!tableName) return false;
   const normalized = tableName.trim().toLowerCase();
-  return normalized === "domicilio" || normalized === "delivery";
+  return normalized === "domicilio" || normalized === "delivery" || normalized === "mesa domicilio";
+}
+
+export function formatSyncedTableName(mesa?: string | null): string {
+  if (!mesa) return "Mesa";
+  const lower = mesa.toLowerCase();
+  if (
+    lower.includes("mesa") ||
+    lower.includes("delivery") ||
+    lower.includes("domicilio") ||
+    lower.includes("llevar")
+  ) {
+    return mesa;
+  }
+  return `Mesa ${mesa}`;
 }

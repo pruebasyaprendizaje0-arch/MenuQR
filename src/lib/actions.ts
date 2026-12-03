@@ -4872,6 +4872,7 @@ export async function getDeliveryOrdersAction(restaurantSlug: string) {
         OR: [
           { tableName: { equals: "Domicilio", mode: "insensitive" } },
           { tableName: { equals: "DELIVERY", mode: "insensitive" } },
+          { tableName: { equals: "Mesa Domicilio", mode: "insensitive" } },
         ],
         status: { in: ["PENDING", "PREPARING", "READY", "IN_TRANSIT", "DELIVERED"] }
       },
