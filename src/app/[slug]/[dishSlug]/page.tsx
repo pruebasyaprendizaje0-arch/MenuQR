@@ -9,6 +9,7 @@ import { notFound } from "next/navigation";
 import { SmartLogo } from "@/components/SmartImage";
 import { FloatingWhatsAppButton } from "@/components/public/FloatingWhatsAppButton";
 import { getMockDemoDish } from "@/lib/demo-data";
+import { DishGallery } from "./components/DishGallery";
 
 export const dynamic = "force-dynamic";
 
@@ -259,45 +260,11 @@ export default async function DishDetailPage({ params: paramsPromise }: Props) {
         </nav>
 
         <div className="bg-slate-900/80 border border-slate-800/80 rounded-3xl p-6 md:p-8 space-y-6 shadow-2xl">
-          {(() => {
-            const dishImages = parseDishImages(dish.imageUrl);
-            if (dishImages.length === 0) return null;
-            return (
-              <div className="space-y-3">
-                <div className="w-full h-64 md:h-80 rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 relative">
-                  <img
-                    src={dishImages[0]}
-                    alt={`${dish.name} - ${restaurant.name}`}
-                    className="w-full h-full object-cover"
-                  />
-                  {dishImages.length > 1 && (
-                    <div className="absolute top-3 right-3 px-2.5 py-1 rounded-xl bg-slate-950/80 backdrop-blur border border-slate-700 text-amber-300 text-xs font-bold shadow-lg">
-                      📷 Galería ({dishImages.length} fotos)
-                    </div>
-                  )}
-                </div>
-
-                {dishImages.length > 1 && (
-                  <div className="grid grid-cols-3 gap-2">
-                    {dishImages.map((imgUrl, idx) => (
-                      <div key={idx} className="space-y-1">
-                        <div className="h-24 rounded-xl overflow-hidden bg-slate-950 border border-slate-800 relative">
-                          <img
-                            src={imgUrl}
-                            alt={`${dish.name} - ángulo ${idx + 1}`}
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
-                        <p className="text-[10px] text-center text-slate-400 font-medium">
-                          {idx === 0 ? "Frente / Principal" : idx === 1 ? "Espalda / Reverso" : "Detalle"}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })()}
+          <DishGallery
+            images={parseDishImages(dish.imageUrl)}
+            dishName={dish.name}
+            restaurantName={restaurant.name}
+          />
 
           <div className="space-y-3">
             {dish.category?.name && (
