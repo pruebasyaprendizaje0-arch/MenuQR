@@ -20,6 +20,8 @@ import {
   extractPricingSnapshot,
   attachPricingSnapshot,
   stripClientPricingFields,
+  computeServerItemPrice,
+  type VariantChoiceInput,
 } from "@/lib/order-pricing";
 
 export const dynamic = "force-dynamic";
@@ -561,12 +563,25 @@ async function resolveDirectProductAndDebit(
     tipo?: string;
     itemType?: string;
     serviceId?: string;
+    modifierOptionIds?: unknown;
+    modifiers?: unknown;
+    variantChoice?: unknown;
+    talla?: unknown;
+    color?: unknown;
   },
   wasStockDeducted: boolean,
   executeDeduction: boolean = false,
   isDemo: boolean = false,
   isServiceOrder: boolean = false
-): Promise<{ producto_id: string | null; unidades_descontadas: number; validQuantity: number }> {
+): Promise<{
+  producto_id: string | null;
+  unidades_descontadas: number;
+  validQuantity: number;
+  dbPrice: number;
+  dbName: string;
+  dbFullName: string;
+  detailsSuffix: string;
+}> {
   // 1. Validar estrictamente la cantidad: debe ser un número entero positivo mayor a cero (sin usar parseInt permisivo)
   const rawQty = item.quantity !== undefined ? item.quantity : item.cantidad;
   const qty = validateItemQuantity(rawQty, item.nombre || item.dishName);
@@ -585,7 +600,7 @@ async function resolveDirectProductAndDebit(
 
   // 2. Validar pertenencia estricta al restaurante mediante bloqueo pesimista
   const { rows: dRows } = await client.query(
-    `SELECT id, name, "trackStock", stock, "isAvailable", "isVisible", "isService", "restaurantId"
+    `SELECT id, name, price::float AS price, variants, "trackStock", stock, "isAvailable", "isVisible", "isService", "restaurantId"
      FROM "Dish"
      WHERE id = $1 AND ("restaurantId" = $2 OR "restaurantId" IN (SELECT id FROM "Restaurant" WHERE id = $2 OR slug = $2))
      LIMIT 1
@@ -652,7 +667,56 @@ async function resolveDirectProductAndDebit(
     unidadesDebitadas = 0;
   }
 
-  return { producto_id: dbDish.id, unidades_descontadas: unidadesDebitadas, validQuantity: qty };
+  const modifierOptionIds: string[] = Array.isArray(item.modifierOptionIds)
+    ? item.modifierOptionIds
+    : Array.isArray(item.modifiers)
+    ? item.modifiers.map((m: any) => m?.optionId).filter((id: unknown): id is string => typeof id === "string" && id.trim().length > 0)
+    : [];
+
+  const variantChoice: VariantChoiceInput | null =
+    item.variantChoice && typeof item.variantChoice === "object"
+      ? item.variantChoice
+      : item.talla || item.color
+      ? {
+          ...(item.talla ? { attribute1: String(item.talla) } : {}),
+          ...(item.color ? { attribute2: String(item.color) } : {}),
+        }
+      : null;
+
+  const pricing = await computeServerItemPrice({
+    dbDish,
+    modifierOptionIds,
+    variantChoice,
+    pgClient: client,
+  });
+
+  const baseName = String(dbDish.name || item.nombre || item.dishName || "").trim() || "Plato";
+  const dbFullName = pricing.detailsSuffix ? `${baseName} [${pricing.detailsSuffix}]` : baseName;
+
+  return {
+    producto_id: dbDish.id,
+    unidades_descontadas: unidadesDebitadas,
+    validQuantity: qty,
+    dbPrice: pricing.unitPrice,
+    dbName: baseName,
+    dbFullName,
+    detailsSuffix: pricing.detailsSuffix,
+  };
+}
+
+function logClientPriceDiscrepancy(
+  clientPriceRaw: unknown,
+  dbPrice: number,
+  dbName: string,
+  productoId: string | null,
+  scope: string
+) {
+  const clientPrice = typeof clientPriceRaw === "number" ? clientPriceRaw : parseFloat(String(clientPriceRaw ?? ""));
+  if (Number.isFinite(clientPrice) && Math.abs(clientPrice - dbPrice) > 0.001) {
+    console.warn(
+      `[SECURITY][pedidos:${scope}] Precio del cliente (${clientPrice}) difiere del precio en DB (${dbPrice}) para "${dbName}" (${productoId}). Se usa el precio de DB.`
+    );
+  }
 }
 
 // POST /api/pedidos - Endpoint unificado para procesar pedidos/solicitudes de todas las verticales
@@ -1356,7 +1420,7 @@ export async function POST(req: NextRequest) {
           const isRoundDemo = Boolean(currentOrder.es_prueba);
 
           for (const item of items) {
-            const { producto_id, unidades_descontadas, validQuantity } = await resolveDirectProductAndDebit(
+            const { producto_id, unidades_descontadas, validQuantity, dbPrice, dbFullName, detailsSuffix } = await resolveDirectProductAndDebit(
               client,
               resolvedNegocioId!,
               item,
@@ -1365,7 +1429,10 @@ export async function POST(req: NextRequest) {
               isRoundDemo
             );
             const cantidad = validQuantity;
-            const precio = parseFloat(item.precio) || 0;
+            logClientPriceDiscrepancy(item.precio, dbPrice, dbFullName, producto_id, "ronda-directa");
+            const precio = dbPrice;
+            const nombre = dbFullName;
+            const notas = detailsSuffix || (item.notas ? String(item.notas).trim() : null);
 
             if ((globalThis as any).__testHooks?.failAfterStockDeductBeforeItemInsert) {
               delete (globalThis as any).__testHooks.failAfterStockDeductBeforeItemInsert;
@@ -1376,7 +1443,7 @@ export async function POST(req: NextRequest) {
               `INSERT INTO pedido_items (pedido_id, producto_id, nombre, cantidad, precio, notas, es_añadido, estado_item, unidades_descontadas)
                VALUES ($1, $2, $3, $4, $5, $6, true, 'nuevo', $7)
                RETURNING id, pedido_id, producto_id, nombre, cantidad, precio::float, notas, es_añadido, estado_item, unidades_descontadas`,
-              [createdOrderId, producto_id, item.nombre, cantidad, precio, item.notas || null, unidades_descontadas]
+              [createdOrderId, producto_id, nombre, cantidad, precio, notas, unidades_descontadas]
             );
             insertedItems.push(itemRows[0]);
           }
@@ -1900,6 +1967,11 @@ export async function POST(req: NextRequest) {
                         quantity: it.quantity !== undefined ? it.quantity : it.cantidad,
                         price: it.price !== undefined ? it.price : it.precio,
                         notes: it.notes || it.notas || null,
+                        modifierOptionIds: it.modifierOptionIds,
+                        modifiers: it.modifiers,
+                        variantChoice: it.variantChoice,
+                        talla: it.talla,
+                        color: it.color,
                         // Datos de línea nueva del navegador: NUNCA autoritativos. Ignorar unitsDeducted o unidades_descontadas del cuerpo
                         confirmedUnitsDeducted: null,
                         isFromOrderItem: false,
@@ -1924,15 +1996,16 @@ export async function POST(req: NextRequest) {
                     }
 
                     const cantidad = validateItemQuantity(it.quantity, it.dishName);
-                    const precio = typeof it.price === "number" ? it.price : (parseFloat(it.price) || 0);
-                    const notasItem = it.notes || null;
+                    let precio = typeof it.price === "number" ? it.price : (parseFloat(it.price) || 0);
+                    let dishName = it.dishName || "Plato";
+                    let notasItem = it.notes || null;
                     let producto_id: string | null = null;
                     let unidades_descontadas: number | null = null;
 
                     const isOrderDemo = Boolean(existingRow.es_prueba);
 
                     if (it.isFromOrderItem && typeof it.confirmedUnitsDeducted === "number") {
-                      // Débito confiable leído directamente de OrderItem en la base de datos
+                      // Débito confiable y precio autoritativo leídos directamente de OrderItem en la base de datos
                       if (it.dishId) {
                         const { rows: dishRows } = await client.query(
                           `SELECT id FROM "Dish" WHERE id = $1 AND ("restaurantId" = $2 OR "restaurantId" = $3) LIMIT 1`,
@@ -1960,13 +2033,19 @@ export async function POST(req: NextRequest) {
                       );
                       producto_id = resDirect.producto_id;
                       unidades_descontadas = resDirect.unidades_descontadas;
+                      logClientPriceDiscrepancy(precio, resDirect.dbPrice, resDirect.dbFullName, producto_id, "ronda-autoritativa");
+                      precio = resDirect.dbPrice;
+                      dishName = resDirect.dbFullName;
+                      if (resDirect.detailsSuffix) {
+                        notasItem = resDirect.detailsSuffix;
+                      }
                     }
 
                     const { rows: itemRows } = await client.query(
                       `INSERT INTO pedido_items (pedido_id, producto_id, nombre, cantidad, precio, notas, es_añadido, estado_item, unidades_descontadas)
                        VALUES ($1, $2, $3, $4, $5, $6, true, 'nuevo', $7)
                        RETURNING id, pedido_id, producto_id, nombre, cantidad, precio::float, notas, es_añadido, estado_item, unidades_descontadas`,
-                      [createdOrderId, producto_id, it.dishName || "Plato", cantidad, precio, notasItem, unidades_descontadas]
+                      [createdOrderId, producto_id, dishName, cantidad, precio, notasItem, unidades_descontadas]
                     );
                     const insertedPi = itemRows[0];
                     insertedItems.push(insertedPi);
@@ -2300,8 +2379,10 @@ export async function POST(req: NextRequest) {
             newOrderRows = insertRes.rows;
             createdOrderId = newOrderRows[0].id;
 
+            let clientItemsSubtotal = 0;
+            let verifiedItemsSubtotal = 0;
             for (const item of items) {
-              const { producto_id, unidades_descontadas, validQuantity } = await resolveDirectProductAndDebit(
+              const { producto_id, unidades_descontadas, validQuantity, dbPrice, dbFullName, detailsSuffix } = await resolveDirectProductAndDebit(
                 client,
                 resolvedNegocioId!,
                 item,
@@ -2310,7 +2391,13 @@ export async function POST(req: NextRequest) {
                 isOrderDemo
               );
               const cantidad = validQuantity;
-              const precio = parseFloat(item.precio) || 0;
+              const clientPrecio = parseFloat(item.precio) || 0;
+              clientItemsSubtotal += clientPrecio * cantidad;
+              logClientPriceDiscrepancy(item.precio, dbPrice, dbFullName, producto_id, "menuqr-nativo");
+              const precio = dbPrice;
+              const nombre = dbFullName;
+              const notas = detailsSuffix || (item.notas ? String(item.notas).trim() : null);
+              verifiedItemsSubtotal += precio * cantidad;
 
               if ((globalThis as any).__testHooks?.failAfterStockDeductBeforeItemInsert) {
                 delete (globalThis as any).__testHooks.failAfterStockDeductBeforeItemInsert;
@@ -2321,9 +2408,14 @@ export async function POST(req: NextRequest) {
                 `INSERT INTO pedido_items (pedido_id, producto_id, nombre, cantidad, precio, notas, es_añadido, estado_item, unidades_descontadas)
                  VALUES ($1, $2, $3, $4, $5, $6, false, 'nuevo', $7)
                  RETURNING id, pedido_id, producto_id, nombre, cantidad, precio::float, notas, es_añadido, estado_item, unidades_descontadas`,
-                [createdOrderId, producto_id, item.nombre, cantidad, precio, item.notas || null, unidades_descontadas]
+                [createdOrderId, producto_id, nombre, cantidad, precio, notas, unidades_descontadas]
               );
               insertedItems.push(itemRows[0]);
+            }
+            if (Math.abs(verifiedItemsSubtotal - clientItemsSubtotal) > 0.001) {
+              const verifiedTotal = Math.max(0, Number(((Number(orderTotal) || 0) + (verifiedItemsSubtotal - clientItemsSubtotal)).toFixed(2)));
+              await client.query(`UPDATE pedidos SET total = $1 WHERE id = $2`, [verifiedTotal, createdOrderId]);
+              if (newOrderRows[0]) newOrderRows[0].total = verifiedTotal;
             }
           }
 
@@ -2599,8 +2691,10 @@ export async function POST(req: NextRequest) {
 
         createdOrderId = orderRows[0].id;
 
+        let clientItemsSubtotalCatalog = 0;
+        let verifiedItemsSubtotalCatalog = 0;
         for (const item of items) {
-          const pr = parseFloat(item.precio) || 0;
+          const clientPr = parseFloat(item.precio) || 0;
           
           // Construir descripción de variante una sola vez sin duplicar
           let variantDesc = "";
@@ -2613,7 +2707,7 @@ export async function POST(req: NextRequest) {
             variantDesc = String(item.notas).trim();
           }
 
-          const { producto_id, unidades_descontadas, validQuantity } = await resolveDirectProductAndDebit(
+          const { producto_id, unidades_descontadas, validQuantity, dbPrice, dbName, detailsSuffix } = await resolveDirectProductAndDebit(
             client,
             resolvedNegocioId!,
             item,
@@ -2621,6 +2715,12 @@ export async function POST(req: NextRequest) {
             Boolean(deductTarget)
           );
           const qty = validQuantity;
+          clientItemsSubtotalCatalog += clientPr * qty;
+          logClientPriceDiscrepancy(item.precio, dbPrice, dbName, producto_id, "catalogo");
+          const pr = dbPrice;
+          const nombre = dbName;
+          const finalVariantDesc = detailsSuffix || variantDesc;
+          verifiedItemsSubtotalCatalog += pr * qty;
 
           if ((globalThis as any).__testHooks?.failAfterStockDeductBeforeItemInsert) {
             delete (globalThis as any).__testHooks.failAfterStockDeductBeforeItemInsert;
@@ -2631,9 +2731,14 @@ export async function POST(req: NextRequest) {
             `INSERT INTO pedido_items (pedido_id, producto_id, nombre, cantidad, precio, notas, es_añadido, estado_item, unidades_descontadas)
              VALUES ($1, $2, $3, $4, $5, $6, false, 'nuevo', $7)
              RETURNING id, pedido_id, producto_id, nombre, cantidad, precio::float, notas, es_añadido, estado_item, unidades_descontadas`,
-            [createdOrderId, producto_id, item.nombre, qty, pr, variantDesc || null, unidades_descontadas]
+            [createdOrderId, producto_id, nombre, qty, pr, finalVariantDesc || null, unidades_descontadas]
           );
           insertedItems.push(itemRows[0]);
+        }
+        if (Math.abs(verifiedItemsSubtotalCatalog - clientItemsSubtotalCatalog) > 0.001) {
+          const verifiedTotal = Math.max(0, Number(((Number(orderTotal) || 0) + (verifiedItemsSubtotalCatalog - clientItemsSubtotalCatalog)).toFixed(2)));
+          await client.query(`UPDATE pedidos SET total = $1 WHERE id = $2`, [verifiedTotal, createdOrderId]);
+          if (orderRows[0]) orderRows[0].total = verifiedTotal;
         }
 
         await client.query("COMMIT");
@@ -2666,32 +2771,21 @@ export async function POST(req: NextRequest) {
                 customerPhone: cliente_telefono ? String(cliente_telefono).trim().slice(0, 50) : null,
                 customerAddress: cliente_direccion ? String(cliente_direccion).slice(0, 500) : null,
                 status: "PENDING",
-                subtotal: subtotal,
+                subtotal: verifiedItemsSubtotalCatalog,
                 iva: 0,
                 serviceCharge: 0,
                 tip: propina,
                 deliveryCost: envio,
                 discountAmount: descuento,
-                total: orderTotal,
+                total: orderRows[0]?.total ?? orderTotal,
                 paymentMethod: metodoPago,
                 isTest: false,
                 items: {
-                  create: items.map((it: any) => {
-                    let itemDesc = "";
-                    if (it.talla || it.color) {
-                      const parts: string[] = [];
-                      if (it.talla) parts.push(`Talla: ${it.talla}`);
-                      if (it.color) parts.push(`Color: ${it.color}`);
-                      itemDesc = parts.join(" · ");
-                    } else if (it.notas) {
-                      itemDesc = String(it.notas).trim();
-                    }
-                    return {
-                      dishName: it.nombre + (itemDesc ? ` (${itemDesc})` : ""),
-                      price: parseFloat(it.precio) || 0,
-                      quantity: parseInt(it.cantidad) || 1,
-                    };
-                  }),
+                  create: insertedItems.map((it: any) => ({
+                    dishName: it.nombre + (it.notas ? ` (${it.notas})` : ""),
+                    price: Number(it.precio) || 0,
+                    quantity: Number(it.cantidad) || 1,
+                  })),
                 },
               },
             });

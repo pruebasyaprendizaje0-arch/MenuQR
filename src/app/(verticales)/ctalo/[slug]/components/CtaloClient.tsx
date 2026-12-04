@@ -745,6 +745,13 @@ export function CtaloClient({ store }: { store: StoreData }) {
           precio: it.price,
           talla: it.talla || undefined,
           color: it.color || undefined,
+          variantChoice:
+            it.talla || it.color
+              ? {
+                  ...(it.talla ? { attribute1: it.talla } : {}),
+                  ...(it.color ? { attribute2: it.color } : {}),
+                }
+              : undefined,
           notas: (!it.talla && !it.color && it.variantLabel) ? it.variantLabel : undefined,
         })),
       };

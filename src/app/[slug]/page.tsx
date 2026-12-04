@@ -429,7 +429,7 @@ export default async function RestaurantMenuPage({ params: paramsPromise }: Page
       <>
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(restaurantSchema) }}
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(restaurantSchema).replace(/</g, "\\u003c") }}
         />
         <MenuClient restaurant={serializedRestaurant as any} />
       </>

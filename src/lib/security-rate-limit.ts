@@ -87,8 +87,12 @@ export function extractClientIp(reqOrHeaders?: Request | Headers | null): string
 
   const xForwardedFor = headers.get("x-forwarded-for");
   if (xForwardedFor) {
-    const firstIp = xForwardedFor.split(",")[0]?.trim();
-    if (firstIp) return firstIp;
+    const parts = xForwardedFor
+      .split(",")
+      .map((ip) => ip.trim())
+      .filter(Boolean);
+    const lastIp = parts[parts.length - 1];
+    if (lastIp) return lastIp;
   }
   const realIp = headers.get("x-real-ip");
   if (realIp?.trim()) return realIp.trim();

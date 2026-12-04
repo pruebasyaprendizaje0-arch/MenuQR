@@ -879,6 +879,7 @@ export function MesasClient({ initialSlug }: { initialSlug: string }) {
       nombre: item.producto.name,
       cantidad: item.cantidad,
       precio: (Number(item.producto.price) || 0) + (Number(item.extraPrice) || 0),
+      modifierOptionIds: Array.isArray(item.selectedOptions) ? item.selectedOptions : [],
       notas: item.notas || null,
     }));
 

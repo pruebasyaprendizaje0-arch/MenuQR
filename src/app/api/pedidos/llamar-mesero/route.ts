@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { pool, ensureDbTables } from "@/lib/db-pool";
 import { emitPedidoActualizado } from "@/lib/socket-server";
+import { verifyTableSessionAuth, verifyOrderStaffAuth } from "@/lib/order-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +23,27 @@ export async function POST(req: NextRequest) {
     }
 
     const isAtender = Boolean(atendido);
+
+    if (isAtender) {
+      const staffAuth = await verifyOrderStaffAuth(req, String(negocio_id));
+      if (!staffAuth.authorized) {
+        const tableAuth = await verifyTableSessionAuth(req, String(negocio_id), String(mesa));
+        if (!tableAuth.authorized) {
+          return NextResponse.json(
+            { ok: false, error: staffAuth.error || tableAuth.error || "No autorizado" },
+            { status: staffAuth.status || tableAuth.status || 401 }
+          );
+        }
+      }
+    } else {
+      const tableAuth = await verifyTableSessionAuth(req, String(negocio_id), String(mesa));
+      if (!tableAuth.authorized) {
+        return NextResponse.json(
+          { ok: false, error: tableAuth.error || "No autorizado" },
+          { status: tableAuth.status || 401 }
+        );
+      }
+    }
 
     // Buscar si existe un pedido activo para esta mesa
     const { rows: existing } = await pool.query(

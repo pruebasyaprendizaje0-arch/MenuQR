@@ -58,7 +58,7 @@ export default async function BlogArticlePage({
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(articleJsonLd) }}
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(articleJsonLd).replace(/</g, "\\u003c") }}
       />
 
       <header className="border-b border-slate-900 bg-slate-950/90 backdrop-blur sticky top-0 z-20">

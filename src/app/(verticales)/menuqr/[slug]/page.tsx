@@ -213,7 +213,7 @@ export default async function MenuQRDetailPage({ params: paramsPromise }: PagePr
       <>
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(restaurantSchema) }}
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(restaurantSchema).replace(/</g, "\\u003c") }}
         />
         <MenuClient restaurant={serializedRestaurant as any} />
       </>

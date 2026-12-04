@@ -233,11 +233,11 @@ export default async function DishDetailPage({ params: paramsPromise }: Props) {
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col justify-between relative overflow-hidden font-sans">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbSchema) }}
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbSchema).replace(/</g, "\\u003c") }}
       />
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(menuItemSchema) }}
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(menuItemSchema).replace(/</g, "\\u003c") }}
       />
 
       <header className="max-w-4xl w-full mx-auto px-6 py-6 flex items-center justify-between border-b border-slate-900 relative z-10">

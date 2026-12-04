@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Pure monetary calculation module for MenuQR Pro orders.
  * Operates strictly in integer cents with exact decimal parsing and integer half-up
  * rounding (no Number.EPSILON float hacks), preserving each route's existing commercial rules
@@ -788,4 +788,273 @@ export function buildReconciledPedidoMetadata(
   }
 
   return verifiedSnapshot ? attachPricingSnapshot(merged, verifiedSnapshot) : merged;
+}
+export interface DishModifierOptionRecord {
+  id: string;
+  name: string;
+  extraPrice: number | string | { toNumber?: () => number };
+}
+
+export interface DishModifierGroupRecord {
+  id: string;
+  name: string;
+  minSelect: number;
+  maxSelect: number;
+  options: DishModifierOptionRecord[];
+}
+
+export interface ServerDishPricingRecord {
+  id: string;
+  name: string;
+  price: number | string | { toNumber?: () => number };
+  variants?: string | Record<string, unknown> | null;
+  modifierGroups?: DishModifierGroupRecord[];
+}
+
+export interface VariantChoiceInput {
+  attribute1?: string | null;
+  attribute2?: string | null;
+}
+
+export interface PgQueryClient {
+  query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }>;
+}
+
+export interface ComputeServerItemPriceParams {
+  dbDish: ServerDishPricingRecord;
+  modifierOptionIds?: string[] | null;
+  variantChoice?: VariantChoiceInput | null;
+  pgClient?: PgQueryClient;
+}
+
+export interface ComputeServerItemPriceResult {
+  unitPrice: number;
+  basePrice: number;
+  extraPriceTotal: number;
+  detailsSuffix: string;
+}
+
+function toFiniteNumber(val: unknown): number {
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  if (val && typeof val === "object" && typeof (val as { toNumber?: () => number }).toNumber === "function") {
+    const n = (val as { toNumber: () => number }).toNumber();
+    return Number.isFinite(n) ? n : 0;
+  }
+  const parsed = parseFloat(String(val ?? 0));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function roundCurrency(val: number): number {
+  return Math.round((val + Number.EPSILON) * 100) / 100;
+}
+
+interface ParsedDishVariants {
+  hasVariants: boolean;
+  attribute1Name: string;
+  attribute1Options: string[];
+  attribute2Name: string | null;
+  attribute2Options: string[];
+}
+
+export function parseDishVariantsConfig(rawVariants: unknown): ParsedDishVariants {
+  const empty: ParsedDishVariants = {
+    hasVariants: false,
+    attribute1Name: "Presentación",
+    attribute1Options: [],
+    attribute2Name: null,
+    attribute2Options: [],
+  };
+  if (!rawVariants) return empty;
+  try {
+    const parsed = typeof rawVariants === "string" ? JSON.parse(rawVariants) : rawVariants;
+    if (!parsed || typeof parsed !== "object") return empty;
+    const obj = parsed as Record<string, unknown>;
+
+    if (obj.hasVariants || (Array.isArray(obj.attribute1Options) && obj.attribute1Options.length > 0)) {
+      const attr1Opts = Array.isArray(obj.attribute1Options)
+        ? obj.attribute1Options.map((x) => String(x).trim()).filter(Boolean)
+        : [];
+      const attr2Opts = Array.isArray(obj.attribute2Options)
+        ? obj.attribute2Options.map((x) => String(x).trim()).filter(Boolean)
+        : [];
+      return {
+        hasVariants: attr1Opts.length > 0 || attr2Opts.length > 0,
+        attribute1Name: typeof obj.attribute1Name === "string" && obj.attribute1Name.trim()
+          ? obj.attribute1Name.trim()
+          : "Presentación",
+        attribute1Options: attr1Opts,
+        attribute2Name: typeof obj.attribute2Name === "string" && obj.attribute2Name.trim()
+          ? obj.attribute2Name.trim()
+          : null,
+        attribute2Options: attr2Opts,
+      };
+    }
+
+    if (Array.isArray(obj.tallas) && obj.tallas.length > 0) {
+      const tallas = obj.tallas.map((x) => String(x).trim()).filter(Boolean);
+      const colores = Array.isArray(obj.colores)
+        ? obj.colores.map((x) => String(x).trim()).filter(Boolean)
+        : [];
+      return {
+        hasVariants: tallas.length > 0 || colores.length > 0,
+        attribute1Name: "Talla",
+        attribute1Options: tallas,
+        attribute2Name: colores.length > 0 ? "Color" : null,
+        attribute2Options: colores,
+      };
+    }
+  } catch {
+    return empty;
+  }
+  return empty;
+}
+
+async function loadModifierGroupsFromPg(
+  pgClient: PgQueryClient,
+  dishId: string
+): Promise<DishModifierGroupRecord[]> {
+  const { rows } = await pgClient.query(
+    `SELECT g.id AS "groupId",
+            g.name AS "groupName",
+            g."minSelect" AS "minSelect",
+            g."maxSelect" AS "maxSelect",
+            o.id AS "optionId",
+            o.name AS "optionName",
+            o."extraPrice"::float AS "extraPrice"
+     FROM "DishModifierGroup" g
+     LEFT JOIN "DishModifierOption" o ON o."groupId" = g.id
+     WHERE g."dishId" = $1
+     ORDER BY g."createdAt" ASC, o."createdAt" ASC`,
+    [dishId]
+  );
+
+  const groupMap = new Map<string, DishModifierGroupRecord>();
+  for (const row of rows) {
+    let grp = groupMap.get(row.groupId);
+    if (!grp) {
+      grp = {
+        id: String(row.groupId),
+        name: String(row.groupName || "Opciones"),
+        minSelect: Number(row.minSelect) || 0,
+        maxSelect: Number(row.maxSelect) || 1,
+        options: [],
+      };
+      groupMap.set(grp.id, grp);
+    }
+    if (row.optionId) {
+      grp.options.push({
+        id: String(row.optionId),
+        name: String(row.optionName || ""),
+        extraPrice: toFiniteNumber(row.extraPrice),
+      });
+    }
+  }
+  return Array.from(groupMap.values());
+}
+
+/**
+ * Calcula de forma autoritativa el precio unitario y el sufijo descriptivo de un ítem
+ * exclusivamente a partir de los registros de base de datos (Dish, DishModifierGroup/Option y variants).
+ */
+export async function computeServerItemPrice({
+  dbDish,
+  modifierOptionIds,
+  variantChoice,
+  pgClient,
+}: ComputeServerItemPriceParams): Promise<ComputeServerItemPriceResult> {
+  const basePrice = Math.max(0, toFiniteNumber(dbDish.price));
+  const modifierGroups: DishModifierGroupRecord[] = Array.isArray(dbDish.modifierGroups)
+    ? dbDish.modifierGroups
+    : pgClient
+    ? await loadModifierGroupsFromPg(pgClient, dbDish.id)
+    : [];
+
+  const cleanOptionIds = Array.isArray(modifierOptionIds)
+    ? Array.from(
+        new Set(
+          modifierOptionIds
+            .map((id) => (typeof id === "string" ? id.trim() : ""))
+            .filter(Boolean)
+        )
+      )
+    : [];
+
+  const optionLookup = new Map<string, { group: DishModifierGroupRecord; option: DishModifierOptionRecord }>();
+  for (const grp of modifierGroups) {
+    for (const opt of grp.options || []) {
+      optionLookup.set(opt.id, { group: grp, option: opt });
+    }
+  }
+
+  for (const optId of cleanOptionIds) {
+    if (!optionLookup.has(optId)) {
+      throw new Error(
+        `La opción de modificador "${optId}" no pertenece al producto "${dbDish.name}".`
+      );
+    }
+  }
+
+  const selectedSet = new Set(cleanOptionIds);
+  let extraPriceTotal = 0;
+  const suffixParts: string[] = [];
+
+  for (const grp of modifierGroups) {
+    const picked = (grp.options || []).filter((opt) => selectedSet.has(opt.id));
+    const minReq = Number(grp.minSelect) || 0;
+    const maxAllowed = Number(grp.maxSelect) || 0;
+
+    if (minReq > 0 && picked.length < minReq) {
+      throw new Error(
+        `El grupo "${grp.name}" requiere al menos ${minReq} selección(es) para "${dbDish.name}".`
+      );
+    }
+    if (maxAllowed > 0 && picked.length > maxAllowed) {
+      throw new Error(
+        `El grupo "${grp.name}" permite máximo ${maxAllowed} selección(es) para "${dbDish.name}".`
+      );
+    }
+
+    if (picked.length > 0) {
+      const optTexts: string[] = [];
+      for (const opt of picked) {
+        const extra = Math.max(0, toFiniteNumber(opt.extraPrice));
+        extraPriceTotal += extra;
+        optTexts.push(`${opt.name}${extra > 0 ? ` (+$${extra.toFixed(2)})` : ""}`);
+      }
+      suffixParts.push(`${grp.name}: ${optTexts.join(", ")}`);
+    }
+  }
+
+  // Validación estricta de variantes de catálogo contra Dish.variants en DB
+  const v1 = typeof variantChoice?.attribute1 === "string" ? variantChoice.attribute1.trim() : "";
+  const v2 = typeof variantChoice?.attribute2 === "string" ? variantChoice.attribute2.trim() : "";
+
+  if (v1 || v2) {
+    const variantsConfig = parseDishVariantsConfig(dbDish.variants);
+    if (v1) {
+      if (variantsConfig.attribute1Options.length === 0 || !variantsConfig.attribute1Options.includes(v1)) {
+        throw new Error(
+          `La variante "${v1}" no existe para "${dbDish.name}".`
+        );
+      }
+      suffixParts.push(`${variantsConfig.attribute1Name}: ${v1}`);
+    }
+    if (v2) {
+      if (variantsConfig.attribute2Options.length === 0 || !variantsConfig.attribute2Options.includes(v2)) {
+        throw new Error(
+          `La variante "${v2}" no existe para "${dbDish.name}".`
+        );
+      }
+      const attr2Label = variantsConfig.attribute2Name || "Color";
+      suffixParts.push(`${attr2Label}: ${v2}`);
+    }
+  }
+
+  const unitPrice = roundCurrency(basePrice + extraPriceTotal);
+  return {
+    unitPrice,
+    basePrice: roundCurrency(basePrice),
+    extraPriceTotal: roundCurrency(extraPriceTotal),
+    detailsSuffix: suffixParts.join(" · "),
+  };
 }

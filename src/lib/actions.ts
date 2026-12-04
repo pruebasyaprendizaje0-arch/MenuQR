@@ -14,11 +14,20 @@ import {
   SUPERADMIN_LOGIN_LIMIT,
 } from "@/lib/security-rate-limit";
 import { join } from "path";
-import { randomBytes, createHash } from "crypto";
+import { randomBytes, createHash, timingSafeEqual } from "crypto";
+
+function isExactSecretMatch(input: string, expected?: string | null): boolean {
+  if (!expected) return false;
+  return timingSafeEqual(
+    createHash("sha256").update(input).digest(),
+    createHash("sha256").update(expected).digest()
+  );
+}
 import { signKdsDispatchToken, signTableSessionToken, verifyTableSessionToken } from "@/lib/jwt";
 import { sendPasswordResetEmail } from "@/lib/email";
 import { recordSlugChange, sanitizeSlug } from "@/lib/slugs";
 import { buildItemModifierDetails } from "@/lib/order-item-modifiers";
+import { computeServerItemPrice } from "@/lib/order-pricing";
 import {
   computeRestoredSubscriptionState,
   isValidSubscriptionPaymentMethod,
@@ -148,11 +157,7 @@ export async function loginUserAction(prevState: unknown, formData: FormData) {
         return { error: rateCheck.error || "Acceso temporalmente bloqueado por demasiados intentos fallidos." };
       }
 
-      const isSuperAdminPass = Boolean(superAdminPassword && (
-        password === superAdminPassword || 
-        password === `${superAdminPassword}*` || 
-        `${password}*` === superAdminPassword
-      ));
+      const isSuperAdminPass = isExactSecretMatch(password, superAdminPassword);
 
       if (isSuperAdminPass) {
         clearDoubleRateLimit(entityKey, clientIp);
@@ -199,11 +204,7 @@ export async function loginUserAction(prevState: unknown, formData: FormData) {
       return { error: "Ocurrió un error al verificar las credenciales." };
     }
 
-    const isSuperAdminEnvPass = Boolean(superAdminPassword && (
-      password === superAdminPassword || 
-      password === `${superAdminPassword}*` || 
-      `${password}*` === superAdminPassword
-    ));
+    const isSuperAdminEnvPass = isExactSecretMatch(password, superAdminPassword);
 
     if (!passwordMatch && cleanEmail === superAdminEmail && isSuperAdminEnvPass) {
       passwordMatch = true;
@@ -2397,10 +2398,7 @@ export async function superAdminLoginAction(prevState: unknown, formData: FormDa
       return { error: rateCheck.error || "Acceso temporalmente bloqueado por demasiados intentos fallidos." };
     }
 
-    const isPassValid = 
-      password === superAdminPassword || 
-      password === `${superAdminPassword}*` || 
-      `${password}*` === superAdminPassword;
+    const isPassValid = isExactSecretMatch(password, superAdminPassword);
 
     if (cleanEmail !== superAdminEmail || !isPassValid) {
       const failResult = recordDoubleFailedAttempt(entityKey, clientIp, SUPERADMIN_LOGIN_LIMIT);
@@ -3391,6 +3389,7 @@ export async function createOrderAction(data: {
     dishName?: string; 
     price?: number; 
     quantity: number;
+    modifierOptionIds?: string[];
     modifiers?: Array<{
       groupId?: string;
       groupName?: string;
@@ -3566,6 +3565,7 @@ export async function createOrderAction(data: {
 
       const dbDishes = await prisma.dish.findMany({
         where: { id: { in: dishIds } },
+        include: { modifierGroups: { include: { options: true } } },
       });
       const dishMap = new Map(dbDishes.map((d) => [d.id, d]));
 
@@ -3620,13 +3620,50 @@ export async function createOrderAction(data: {
           }
         }
 
+        const optionIds = Array.isArray(item.modifierOptionIds)
+          ? item.modifierOptionIds
+          : Array.isArray(item.modifiers)
+          ? item.modifiers.map((m) => m.optionId).filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+          : [];
+
         let serverPrice = Number(dbDish.price) || 0;
-        const { extraPriceTotal, modifierDetails } = buildItemModifierDetails(item.modifiers, item.notes);
-        serverPrice += extraPriceTotal;
+        let dbSuffix = "";
+        try {
+          const pricing = await computeServerItemPrice({
+            dbDish: {
+              id: dbDish.id,
+              name: dbDish.name,
+              price: dbDish.price,
+              variants: dbDish.variants,
+              modifierGroups: (dbDish.modifierGroups || []).map((g) => ({
+                id: g.id,
+                name: g.name,
+                minSelect: g.minSelect,
+                maxSelect: g.maxSelect,
+                options: (g.options || []).map((o) => ({
+                  id: o.id,
+                  name: o.name,
+                  extraPrice: Number(o.extraPrice) || 0,
+                })),
+              })),
+            },
+            modifierOptionIds: optionIds,
+          });
+          serverPrice = pricing.unitPrice;
+          dbSuffix = pricing.detailsSuffix;
+        } catch (pricingErr: any) {
+          return {
+            error: pricingErr?.message || "Modificadores inválidos en el producto.",
+            errorCode: "INVALID_INPUT",
+          };
+        }
+
+        const { modifierDetails } = buildItemModifierDetails(item.modifiers, item.notes);
+        const notesList = dbSuffix ? [dbSuffix] : modifierDetails;
 
         roundSubtotal += serverPrice * item.quantity;
-        const fullDishName = modifierDetails.length > 0
-          ? `${dbDish.name} [${modifierDetails.join(" · ")}]`
+        const fullDishName = notesList.length > 0
+          ? `${dbDish.name} [${notesList.join(" · ")}]`
           : dbDish.name;
 
         const unitsDeducted = (dbDish.trackStock && typeof dbDish.stock === "number") ? item.quantity : 0;
@@ -3636,7 +3673,7 @@ export async function createOrderAction(data: {
           dishName: fullDishName,
           price: serverPrice,
           quantity: item.quantity,
-          notes: modifierDetails.length > 0 ? modifierDetails.join(" · ") : null,
+          notes: notesList.length > 0 ? notesList.join(" · ") : null,
           unitsDeducted,
         });
       }
@@ -4023,6 +4060,7 @@ export async function createOrderAction(data: {
       where: {
         id: { in: dishIds },
       },
+      include: { modifierGroups: { include: { options: true } } },
     });
 
     const dishMap = new Map(dbDishes.map((d) => [d.id, d]));
@@ -4079,14 +4117,51 @@ export async function createOrderAction(data: {
         }
       }
 
+      const optionIds = Array.isArray(item.modifierOptionIds)
+        ? item.modifierOptionIds
+        : Array.isArray(item.modifiers)
+        ? item.modifiers.map((m) => m.optionId).filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+        : [];
+
       let serverPrice = Number(dbDish.price) || 0;
-      const { extraPriceTotal, modifierDetails } = buildItemModifierDetails(item.modifiers, item.notes);
-      serverPrice += extraPriceTotal;
+      let dbSuffix = "";
+      try {
+        const pricing = await computeServerItemPrice({
+          dbDish: {
+            id: dbDish.id,
+            name: dbDish.name,
+            price: dbDish.price,
+            variants: dbDish.variants,
+            modifierGroups: (dbDish.modifierGroups || []).map((g) => ({
+              id: g.id,
+              name: g.name,
+              minSelect: g.minSelect,
+              maxSelect: g.maxSelect,
+              options: (g.options || []).map((o) => ({
+                id: o.id,
+                name: o.name,
+                extraPrice: Number(o.extraPrice) || 0,
+              })),
+            })),
+          },
+          modifierOptionIds: optionIds,
+        });
+        serverPrice = pricing.unitPrice;
+        dbSuffix = pricing.detailsSuffix;
+      } catch (pricingErr: any) {
+        return {
+          error: pricingErr?.message || "Modificadores inválidos en el producto.",
+          errorCode: "INVALID_INPUT",
+        };
+      }
+
+      const { modifierDetails } = buildItemModifierDetails(item.modifiers, item.notes);
+      const notesList = dbSuffix ? [dbSuffix] : modifierDetails;
 
       calculatedSubtotal += serverPrice * item.quantity;
 
-      const fullDishName = modifierDetails.length > 0
-        ? `${dbDish.name} [${modifierDetails.join(" · ")}]`
+      const fullDishName = notesList.length > 0
+        ? `${dbDish.name} [${notesList.join(" · ")}]`
         : dbDish.name;
 
       const unitsDeducted = (dbDish.trackStock && typeof dbDish.stock === "number") ? item.quantity : 0;
@@ -4096,7 +4171,7 @@ export async function createOrderAction(data: {
         dishName: fullDishName,
         price: serverPrice,
         quantity: item.quantity,
-        notes: modifierDetails.length > 0 ? modifierDetails.join(" · ") : null,
+        notes: notesList.length > 0 ? notesList.join(" · ") : null,
         unitsDeducted,
       });
     }

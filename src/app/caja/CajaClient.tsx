@@ -213,6 +213,7 @@ interface CartSessionItem {
   barcode?: string | null;
   isBox?: boolean;
   modifiersNotes?: string;
+  modifierOptionIds?: string[];
 }
 
 interface DishItem {
@@ -1472,6 +1473,7 @@ export function CajaClient({
           stock: customizingDish.stock,
           trackStock: customizingDish.trackStock,
           modifiersNotes: modifierNote || undefined,
+          modifierOptionIds: allChosenIds.length > 0 ? allChosenIds : undefined,
         },
       ];
     });
@@ -1916,6 +1918,7 @@ export function CajaClient({
         nombre: it.name,
         cantidad: it.quantity,
         precio: it.price,
+        modifierOptionIds: Array.isArray(it.modifierOptionIds) ? it.modifierOptionIds : [],
         notas: it.modifiersNotes || null,
       }));
 

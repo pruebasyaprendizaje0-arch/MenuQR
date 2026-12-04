@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { pool, ensureDbTables } from "@/lib/db-pool";
 import { emitPedidoActualizado } from "@/lib/socket-server";
+import { verifyTableSessionAuth } from "@/lib/order-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +18,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { ok: false, error: "negocio_id y mesa son obligatorios" },
         { status: 400 }
+      );
+    }
+
+    const tableAuth = await verifyTableSessionAuth(req, String(negocio_id), String(mesa));
+    if (!tableAuth.authorized) {
+      return NextResponse.json(
+        { ok: false, error: tableAuth.error || "No autorizado" },
+        { status: tableAuth.status || 401 }
       );
     }
 
